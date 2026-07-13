@@ -36,11 +36,32 @@ const MIME: Record<string, string> = {
 
 const noNext = () => {};
 
+// Límite por IP para las búsquedas en Smogon (el recurso escaso del pool de
+// cuentas): invisible para uso normal, frena bots/abusadores externos.
+const SEARCH_LIMIT = Number(process.env.SEARCH_LIMIT ?? 20); // búsquedas por ventana
+const SEARCH_WINDOW_MS = 10 * 60 * 1000;
+const searchHits = new Map<string, number[]>();
+function searchAllowed(ip: string): boolean {
+  const now = Date.now();
+  const hits = (searchHits.get(ip) ?? []).filter((t) => now - t < SEARCH_WINDOW_MS);
+  if (hits.length >= SEARCH_LIMIT) return false;
+  hits.push(now);
+  searchHits.set(ip, hits);
+  if (searchHits.size > 5000) searchHits.clear(); // higiene de memoria
+  return true;
+}
+
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   const url = req.url ?? "/";
   const path = url.split("?")[0];
 
-  // Los endpoints (no los estáticos) requieren la clave de la comunidad
+  // Ping siempre abierto (lo usa el pinger que mantiene el server despierto)
+  if (path === "/api/ping") {
+    res.setHeader("content-type", "application/json");
+    return res.end('{"ok":true}');
+  }
+
+  // Los endpoints (no los estáticos) requieren la clave de la comunidad, si hay
   const isApi = path.startsWith("/api/") || path.startsWith("/showdown-replays/");
   if (isApi && ACCESS_KEY && req.headers["x-apa-key"] !== ACCESS_KEY) {
     res.statusCode = 401;
@@ -48,9 +69,18 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     return res.end(JSON.stringify({ error: "Clave de acceso inválida" }));
   }
 
-  if (path === "/api/ping") {
-    res.setHeader("content-type", "application/json");
-    return res.end('{"ok":true}');
+  if (path === "/api/smogon/search-posts") {
+    const ip =
+      (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ??
+      req.socket.remoteAddress ??
+      "?";
+    if (!searchAllowed(ip)) {
+      res.statusCode = 429;
+      res.setHeader("content-type", "application/json");
+      return res.end(
+        JSON.stringify({ error: "Demasiadas búsquedas seguidas: esperá unos minutos" })
+      );
+    }
   }
 
   // Mismo contrato que server.middlewares.use(prefix, handler) de Vite:
