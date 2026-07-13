@@ -1,0 +1,16 @@
+# Blueprint de Render: al conectar el repo, Render lee este archivo y deja todo configurado.
+# Solo hay que cargar los valores de las variables de entorno en el dashboard.
+services:
+  - type: web
+    name: apa-scouter
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build && npm run build:server
+    startCommand: npm start
+    envVars:
+      - key: SMOGON_ACCOUNTS
+        sync: false # se carga a mano en el dashboard (secreto)
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

@@ -1,0 +1,661 @@
+import { parseReplayLog } from "./parser";
+import { toId } from "./normalize";
+import {
+  dbApi,
+  computeDateGaps,
+  toStoredReplay,
+  storedToScoutedTeam,
+  today,
+  addDays,
+  type DateRange,
+  type StoredReplayWire,
+} from "./scoutCache";
+import type { PokemonSet, ScoutedTeam, SmogonScoutParams } from "../types";
+
+export interface SmogonLogEntry {
+  text: string;
+  kind: "phase" | "info" | "warn";
+}
+
+type Log = (entry: SmogonLogEntry) => void;
+
+interface SearchHit {
+  title: string;
+  postUrl: string;
+  threadId: number | null;
+  postId: number | null;
+  author: string;
+  date: string;
+  snippet: string;
+}
+
+interface ThreadPost {
+  author: string;
+  postId: number | null;
+  page: number;
+  text: string;
+  replayLinks: string[];
+}
+
+async function api<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(`/api/smogon${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error ?? `Error en ${path}`);
+  return data as T;
+}
+
+interface ReplayJson {
+  id: string;
+  format: string;
+  players?: string[];
+  log: string;
+  uploadtime?: number;
+}
+
+async function fetchReplayBySlug(slug: string): Promise<ReplayJson | null> {
+  try {
+    const res = await fetch(`/showdown-replays/${slug}.json`);
+    if (!res.ok) return null;
+    return (await res.json()) as ReplayJson | null;
+  } catch {
+    return null;
+  }
+}
+
+/** Extrae el slug de replay de una URL (conserva el hash de contraseña de las privadas) */
+function slugFromUrl(url: string): string | null {
+  const m = url.match(/replay\.pokemonshowdown\.com\/([A-Za-z0-9][A-Za-z0-9-]*)/);
+  return m ? m[1] : null;
+}
+
+/** ¿El slug pertenece a la tier buscada? ("smogtours-gen3lc-942184" o "gen3lc-259...-hash") */
+function slugMatchesFormat(slug: string, format: string): boolean {
+  return new RegExp(`(?:^|-)${format}-\\d`).test(slug);
+}
+
+/** Apodos de cada generación tal como se usan en el foro ("ADV" = gen3, etc.) */
+const GEN_ALIASES: Record<string, string[]> = {
+  gen1: ["rby"],
+  gen2: ["gsc"],
+  gen3: ["adv"],
+  gen4: ["dpp", "dp"],
+  gen5: ["bw", "bw2"],
+  gen6: ["oras", "xy"],
+  gen7: ["sm", "usum", "usm"],
+  gen8: ["ss", "swsh"],
+  gen9: ["sv"],
+};
+
+/** IDs normalizados que identifican a la tier: gen3lc -> ["gen3lc", "advlc"] */
+function tierAliases(format: string): string[] {
+  const m = format.match(/^(gen\d+)([a-z0-9]+)$/);
+  if (!m) return [format];
+  const [, gen, tier] = m;
+  return [format, ...(GEN_ALIASES[gen] ?? []).map((a) => a + tier)];
+}
+
+/** ¿El prefijo de un pairing ("ADV LC:") nombra una tier? */
+const TIER_PREFIX_RE = /^(rby|gsc|adv|dpp|dp|bw|xy|oras|sm|usum|usm|ss|swsh|sv|gen\d)/;
+
+/** "LCPL XV - Week One" -> "LCPL XV" */
+function seriesOf(title: string): string {
+  const clean = title.trim();
+  const idx = clean.lastIndexOf(" - ");
+  return idx > 0 ? clean.slice(0, idx).trim() : clean;
+}
+
+/**
+ * Busca en un texto la línea de pairing "X vs Y" que involucre a alguno de los nombres.
+ * En torneos multi-tier el pairing lleva prefijo de tier ("ADV LC: X vs Y"): si el
+ * prefijo nombra una tier distinta a la buscada, esa línea se ignora.
+ */
+function findOpponentInPairings(
+  text: string,
+  names: Set<string>,
+  tierIds: string[]
+): string | null {
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (line.length > 120) continue;
+    const m = line.match(/^(?:([^:]{1,25}):\s*)?(.*?)\s+vs\.?\s+(.*)$/i);
+    if (!m) continue;
+    const [, prefix, rawLeft, rawRight] = m;
+    if (prefix) {
+      const pid = toId(prefix);
+      // Prefijo que nombra una tier ("ADV LC", "SV OU"...): debe ser LA tier buscada
+      if (TIER_PREFIX_RE.test(pid) && !tierIds.includes(pid)) continue;
+    }
+    const clean = (s: string) => s.replace(/[*_~[\]()]/g, "").trim();
+    const left = clean(rawLeft);
+    const right = clean(rawRight);
+    if (names.has(toId(left))) return right;
+    if (names.has(toId(right))) return left;
+  }
+  return null;
+}
+
+interface FoundReplay {
+  replay: ReplayJson;
+  source: ScoutedTeam["source"];
+  /** true si sabemos que el rival scouteado GANÓ esta replay (post propio de victoria) */
+  posterIsWinner: boolean;
+  /** Serie/torneo del que salió ("Públicas" para la API de Showdown) */
+  tournament: string;
+}
+
+const DEFAULT_FROM = "2007-01-01";
+
+/**
+ * Smogon Scouter: obtiene replays (incluso privadas) desde los posts del usuario en
+ * el foro, reconstruye torneos para encontrar sus derrotas, junta sus alts y
+ * termina barriendo la API pública de Showdown y el archivo de la base de datos.
+ * Usa la DB como caché incremental: solo scoutea los rangos de fechas no cubiertos
+ * (los últimos 14 días siempre se re-scoutean).
+ */
+export async function scoutSmogon(
+  params: SmogonScoutParams,
+  log: Log,
+  signal: { cancelled: boolean }
+): Promise<ScoutedTeam[]> {
+  const { smogonUser, format } = params;
+  const smogonId = toId(smogonUser);
+  const tierIds = tierAliases(format);
+  const altIds = new Set<string>(params.alts.map(toId).filter(Boolean));
+  altIds.add(smogonId); // su nombre de Smogon suele ser también su main de Showdown
+  const knownNames = new Map<string, string>(); // id -> nombre visible
+  const addAlt = (name: string) => {
+    const id = toId(name);
+    if (id && !altIds.has(id)) {
+      altIds.add(id);
+      log({ text: `Alt detectada: ${name}`, kind: "info" });
+    }
+    if (id && !knownNames.has(id)) knownNames.set(id, name);
+  };
+  for (const a of [smogonUser, ...params.alts]) knownNames.set(toId(a), a);
+
+  const foundReplays = new Map<string, FoundReplay>(); // por id de replay
+
+  const requestedRange: DateRange = {
+    from: params.from || DEFAULT_FROM,
+    to: params.to || today(),
+  };
+  const fromTs = Date.parse(requestedRange.from) / 1000;
+  const toTs = Date.parse(requestedRange.to) / 1000 + 86400;
+  const inRange = (uploadTime: number | undefined) =>
+    uploadTime === undefined || (uploadTime >= fromTs && uploadTime <= toTs);
+
+  // ---------- FASE 0: caché de la base de datos ----------
+  log({ text: "Consultando la base de datos…", kind: "phase" });
+  let cachedTeams: ScoutedTeam[] = [];
+  const cachedIds = new Set<string>();
+  let gaps: DateRange[] = [requestedRange];
+  let dbAvailable = true;
+  try {
+    const cache = await dbApi<{
+      alts: Array<{ alt_id: string; alt_name: string }>;
+      coverage: DateRange[];
+      scoutReplays: any[];
+    }>("/scout-cache", { smogonId, format });
+
+    for (const a of cache.alts) {
+      altIds.add(a.alt_id);
+      if (!knownNames.has(a.alt_id)) knownNames.set(a.alt_id, a.alt_name);
+    }
+    if (cache.alts.length > 0) {
+      log({ text: `${cache.alts.length} alts conocidas de scouts anteriores`, kind: "info" });
+    }
+
+    for (const row of cache.scoutReplays) {
+      const team = storedToScoutedTeam(row, format);
+      if (team && inRange(team.uploadTime)) {
+        cachedTeams.push(team);
+        cachedIds.add(team.replayId);
+      }
+    }
+    gaps = computeDateGaps(requestedRange, cache.coverage);
+    if (cachedTeams.length > 0) {
+      log({ text: `${cachedTeams.length} equipos recuperados del caché`, kind: "info" });
+    }
+  } catch {
+    dbAvailable = false;
+    log({ text: "Base de datos no disponible: scouting completo sin caché", kind: "warn" });
+  }
+
+  const replayCache = new Map<string, ReplayJson | null>();
+  const cachedFetch = async (slug: string): Promise<ReplayJson | null> => {
+    if (!replayCache.has(slug)) replayCache.set(slug, await fetchReplayBySlug(slug));
+    return replayCache.get(slug) ?? null;
+  };
+  /** Baja al caché todos los slugs en paralelo (tope 10), en vez de uno por vez */
+  const prefetch = async (slugs: Iterable<string>) => {
+    const pending = [...new Set(slugs)].filter((s) => !replayCache.has(s));
+    let i = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(10, pending.length) }, async () => {
+        while (i < pending.length) {
+          const slug = pending[i++];
+          replayCache.set(slug, await fetchReplayBySlug(slug));
+        }
+      })
+    );
+  };
+
+  const userPosts: Array<{ hit: SearchHit; text: string; replayLinks: string[] }> = [];
+
+  if (gaps.length > 0) {
+    // ---------- FASE 1: posts del propio usuario en Smogon (solo rangos faltantes) ----------
+    log({ text: `Buscando posts de ${smogonUser} en Smogon…`, kind: "phase" });
+    for (const gap of gaps) {
+      if (signal.cancelled) return [];
+      const { hits } = await api<{ hits: SearchHit[] }>("/search-posts", {
+        keywords: format,
+        users: smogonUser,
+        newerThan: gap.from !== DEFAULT_FROM ? gap.from : undefined,
+        olderThan: gap.to !== today() ? gap.to : undefined,
+      });
+      for (const hit of hits) {
+        if (signal.cancelled) return [];
+        const post = await api<{ text: string; replayLinks: string[] }>("/post", {
+          url: hit.postUrl,
+        });
+        userPosts.push({ hit, ...post });
+      }
+    }
+    log({ text: `${userPosts.length} posts encontrados`, kind: "info" });
+
+    const ownSlugs = new Map<string, string>(); // slug -> torneo
+    for (const post of userPosts) {
+      for (const url of post.replayLinks) {
+        const slug = slugFromUrl(url);
+        if (slug && slugMatchesFormat(slug, format) && !ownSlugs.has(slug)) {
+          ownSlugs.set(slug, seriesOf(post.hit.title));
+        }
+      }
+    }
+
+    await prefetch(ownSlugs.keys());
+    for (const [slug, tournament] of ownSlugs) {
+      if (signal.cancelled) return [];
+      const replay = await cachedFetch(slug);
+      if (replay?.log && !cachedIds.has(replay.id) && inRange(replay.uploadtime)) {
+        foundReplays.set(replay.id, { replay, source: "post", posterIsWinner: true, tournament });
+      }
+    }
+
+    // ---------- FASE 2: detección de alts por conteo de victorias ----------
+    log({ text: "Analizando ganadores para detectar alts…", kind: "phase" });
+    const winCounts = new Map<string, { name: string; wins: number }>();
+    for (const { replay } of foundReplays.values()) {
+      const parsed = parseReplayLog(replay.log);
+      if (!parsed.winner) continue;
+      const id = toId(parsed.winner);
+      const entry = winCounts.get(id) ?? { name: parsed.winner, wins: 0 };
+      entry.wins++;
+      winCounts.set(id, entry);
+    }
+    // El usuario postea sus victorias: quien más gana en sus replays es él
+    const totalOwn = [...foundReplays.values()].filter((r) => r.source === "post").length;
+    for (const [, { name, wins }] of winCounts) {
+      if (wins >= 2 || (totalOwn === 1 && wins === 1)) addAlt(name);
+    }
+
+    // ---------- FASE 3: reconstrucción de torneos (sus derrotas) ----------
+    log({ text: "Reconstruyendo torneos para encontrar derrotas…", kind: "phase" });
+    const coveredThreads = new Set(userPosts.map((p) => p.hit.threadId).filter(Boolean));
+    const series = [...new Set(userPosts.map((p) => seriesOf(p.hit.title)))];
+
+    /**
+     * Escanea un thread: junta TODOS los pairings donde aparece el usuario (los torneos
+     * tipo "Playoffs" llevan varias rondas en un mismo thread) y revisa los posts de
+     * cada rival en busca de replays donde nuestro scouteado perdió.
+     */
+    const scanThread = async (threadId: number, threadTitle: string, serie: string) => {
+      let thread: { title: string; posts: ThreadPost[] };
+      try {
+        thread = await api("/thread", { threadId });
+      } catch {
+        return;
+      }
+
+      // 0) bajar en paralelo todas las replays de la tier que haya en el thread
+      const threadSlugs: string[] = [];
+      for (const post of thread.posts) {
+        for (const url of post.replayLinks) {
+          const slug = slugFromUrl(url);
+          if (slug && slugMatchesFormat(slug, format)) threadSlugs.push(slug);
+        }
+      }
+      await prefetch(threadSlugs);
+
+      // 1) todos los rivales que enfrentó en este thread (uno por ronda)
+      const opponents = new Map<string, string>(); // id -> nombre
+      for (const post of thread.posts) {
+        const opp = findOpponentInPairings(post.text, altIds, tierIds);
+        if (opp && !altIds.has(toId(opp))) opponents.set(toId(opp), opp);
+      }
+      if (opponents.size > 0) {
+        log({
+          text: `${threadTitle}: jugó contra ${[...opponents.values()].join(", ")}`,
+          kind: "info",
+        });
+      }
+
+      // 2) replays posteadas por esos rivales (permite descubrir alts nuevas del perdedor)
+      for (const post of thread.posts) {
+        const oppName = opponents.get(toId(post.author));
+        if (!oppName) continue;
+        for (const url of post.replayLinks) {
+          const slug = slugFromUrl(url);
+          if (!slug || !slugMatchesFormat(slug, format)) continue;
+          const replay = await cachedFetch(slug);
+          if (!replay?.log || foundReplays.has(replay.id) || cachedIds.has(replay.id)) continue;
+          if (!inRange(replay.uploadtime)) continue;
+          const parsed = parseReplayLog(replay.log);
+          const players = Object.values(parsed.players);
+          const winnerId = parsed.winner ? toId(parsed.winner) : null;
+
+          if (players.some((p) => altIds.has(toId(p)))) {
+            // Una alt conocida juega esta replay: entra directo (won se calcula al final)
+            foundReplays.set(replay.id, {
+              replay,
+              source: "reconstruido",
+              posterIsWinner: false,
+              tournament: serie,
+            });
+            log({ text: `Replay encontrada: ${replay.id}`, kind: "info" });
+          } else if (winnerId && winnerId === toId(oppName) && players.length === 2) {
+            // El rival ganó y el otro jugador es desconocido => es una alt del scouteado
+            const loser = players.find((p) => toId(p) !== winnerId)!;
+            addAlt(loser); // alt obtenida "desde el lado perdedor"
+            foundReplays.set(replay.id, {
+              replay,
+              source: "reconstruido",
+              posterIsWinner: false,
+              tournament: serie,
+            });
+            log({ text: `Derrota encontrada: ${replay.id}`, kind: "info" });
+          }
+        }
+      }
+
+      // 3) barrido general: hay torneos (ej. "Playoffs") donde el pairing va como
+      // imagen/bracket y no podemos identificar rivales. Revisamos TODA replay de la
+      // tier posteada en el thread y guardamos las que juegue una alt conocida.
+      for (const post of thread.posts) {
+        for (const url of post.replayLinks) {
+          const slug = slugFromUrl(url);
+          if (!slug || !slugMatchesFormat(slug, format)) continue;
+          const replay = await cachedFetch(slug);
+          if (!replay?.log || foundReplays.has(replay.id) || cachedIds.has(replay.id)) continue;
+          if (!inRange(replay.uploadtime)) continue;
+          const parsed = parseReplayLog(replay.log);
+          if (Object.values(parsed.players).some((p) => altIds.has(toId(p)))) {
+            foundReplays.set(replay.id, {
+              replay,
+              source: "reconstruido",
+              posterIsWinner: false,
+              tournament: serie,
+            });
+            log({ text: `Replay encontrada: ${replay.id}`, kind: "info" });
+          }
+        }
+      }
+    };
+
+    for (const serie of series) {
+      if (signal.cancelled) return [];
+      log({ text: `Serie: ${serie}`, kind: "info" });
+
+      // Threads donde el usuario ya posteó: pueden tener MÁS rondas adentro
+      // (torneos de un solo thread, ej. "... - Playoffs")
+      const scannedOwn = new Set<number>();
+      for (const post of userPosts) {
+        if (signal.cancelled) return [];
+        const tid = post.hit.threadId;
+        if (tid && !scannedOwn.has(tid) && seriesOf(post.hit.title) === serie) {
+          scannedOwn.add(tid);
+          await scanThread(tid, post.hit.title, serie);
+        }
+      }
+
+      // Threads hermanos de la serie (weeks/rounds/semis/finals separados)
+      let siblings: SearchHit[] = [];
+      try {
+        const r = await api<{ hits: SearchHit[] }>("/search-posts", {
+          keywords: `"${serie}"`,
+          titleOnly: true,
+          newerThan: gaps[0].from !== DEFAULT_FROM ? gaps[0].from : undefined,
+        });
+        siblings = r.hits;
+      } catch (e) {
+        log({ text: `No pude listar los threads de ${serie}: ${e}`, kind: "warn" });
+        continue;
+      }
+
+      const threadIds = new Map<number, string>();
+      for (const s of siblings) {
+        if (
+          s.threadId &&
+          !coveredThreads.has(s.threadId) &&
+          !scannedOwn.has(s.threadId) &&
+          s.title.toLowerCase().startsWith(serie.toLowerCase())
+        ) {
+          threadIds.set(s.threadId, s.title);
+        }
+      }
+
+      for (const [threadId, threadTitle] of threadIds.entries()) {
+        if (signal.cancelled) return [];
+        log({ text: `Revisando ${threadTitle}…`, kind: "info" });
+        await scanThread(threadId, threadTitle, serie);
+        coveredThreads.add(threadId);
+      }
+    }
+
+    // ---------- FASE 3.5: torneos donde SOLO perdió (búsqueda por menciones) ----------
+    // Si nunca posteó una victoria en un torneo, no hay serie que reconstruir desde
+    // sus posts. Pero los pairings ("X vs usuario") lo MENCIONAN: buscamos su nombre
+    // como texto, juntamos los threads con pinta de torneo y los pasamos por el
+    // mismo escáner (que solo acepta replays con pairing + tier correctos).
+    log({ text: "Buscando torneos donde solo tuvo derrotas…", kind: "phase" });
+    const mentionNames = [smogonUser, ...params.alts];
+    const mentionThreads = new Map<number, string>();
+    for (const gap of gaps) {
+      for (const name of mentionNames) {
+        if (signal.cancelled) return [];
+        try {
+          // Los pairings se postean AL INICIO de la ronda, que puede ser previo al
+          // rango pedido: buscamos menciones desde 30 días antes (las replays
+          // igual se filtran por el rango al procesarlas).
+          const { hits } = await api<{ hits: SearchHit[] }>("/search-posts", {
+            keywords: `"${name}"`,
+            newerThan: gap.from !== DEFAULT_FROM ? addDays(gap.from, -30) : undefined,
+            olderThan: gap.to !== today() ? gap.to : undefined,
+          });
+          for (const h of hits) {
+            if (!h.threadId || coveredThreads.has(h.threadId) || mentionThreads.has(h.threadId))
+              continue;
+            if (toId(h.author) === smogonId) continue; // sus posts ya se procesaron en fase 1
+            // El pairing va en el POST (snippet con "vs"); del título importa la tier
+            const titleId = toId(h.title);
+            const looksLikeTournament =
+              /\bvs\.?\b/i.test(h.snippet) ||
+              tierIds.some((t) => titleId.includes(t)) ||
+              /week|round|semifinal|quarterfinal|final|playoff|qualifier|cup|classic|open/i.test(
+                h.title
+              );
+            if (looksLikeTournament) mentionThreads.set(h.threadId, h.title);
+          }
+        } catch (e) {
+          log({ text: `Búsqueda de menciones falló: ${e}`, kind: "warn" });
+        }
+      }
+    }
+    for (const [threadId, title] of mentionThreads.entries()) {
+      if (signal.cancelled) return [];
+      log({ text: `Revisando ${title}…`, kind: "info" });
+      await scanThread(threadId, title, seriesOf(title));
+      coveredThreads.add(threadId);
+    }
+  } else {
+    log({ text: "Todo el período pedido ya estaba scouteado: usando el caché", kind: "phase" });
+  }
+
+  // ---------- FASE 4: API pública de Showdown con cada alt ----------
+  log({ text: "Barriendo la API pública de Showdown con sus alts…", kind: "phase" });
+  for (const altId of altIds) {
+    if (signal.cancelled) return [];
+    try {
+      const res = await fetch(
+        `/showdown-replays/search.json?user=${encodeURIComponent(altId)}&format=${encodeURIComponent(format)}`
+      );
+      const list = (await res.json()) as Array<{ id: string; uploadtime: number }> | null;
+      if (!list) continue;
+      const wanted = list.filter(
+        (i) =>
+          !foundReplays.has(i.id) &&
+          !cachedIds.has(i.id) &&
+          i.uploadtime >= fromTs &&
+          i.uploadtime <= toTs
+      );
+      await prefetch(wanted.map((i) => i.id));
+      let added = 0;
+      for (const item of wanted) {
+        const replay = await cachedFetch(item.id);
+        if (replay?.log) {
+          foundReplays.set(replay.id, {
+            replay,
+            source: "publica",
+            posterIsWinner: false,
+            tournament: "Públicas",
+          });
+          added++;
+        }
+      }
+      if (added > 0)
+        log({ text: `${knownNames.get(altId) ?? altId}: ${added} replays públicas`, kind: "info" });
+    } catch {
+      // API pública caída: seguimos con lo que hay
+    }
+  }
+
+  // ---------- FASE 4.5: archivo de la base de datos ----------
+  // Replays guardadas por otros scouts (ej. Live Tours de esta tier) donde juegue una alt
+  const archiveTeams: ScoutedTeam[] = [];
+  if (dbAvailable) {
+    log({ text: "Buscando en el archivo de la base de datos…", kind: "phase" });
+    for (const altId of altIds) {
+      if (signal.cancelled) return [];
+      try {
+        const { replays } = await dbApi<{ replays: any[] }>("/replays-by-player", {
+          format,
+          playerId: altId,
+        });
+        for (const row of replays) {
+          if (foundReplays.has(row.id) || cachedIds.has(row.id)) continue;
+          if (!inRange(row.uploadtime ?? undefined)) continue;
+          try {
+            const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]> };
+            const isP1 = row.p1_id === altId;
+            const playerName = isP1 ? row.p1_name : row.p2_name;
+            archiveTeams.push({
+              replayId: row.id,
+              replayUrl: `https://replay.pokemonshowdown.com/${row.id}`,
+              format,
+              playerName,
+              opponentName: isP1 ? row.p2_name : row.p1_name,
+              uploadTime: row.uploadtime ?? undefined,
+              won: row.winner_id ? row.winner_id === altId : undefined,
+              source: "publica",
+              tournament: "Archivo APA",
+              team: (isP1 ? data.teams.p1 : data.teams.p2) ?? [],
+            });
+            cachedIds.add(row.id);
+          } catch {
+            // fila corrupta: la ignoramos
+          }
+        }
+      } catch {
+        break; // DB caída a mitad de camino
+      }
+    }
+    if (archiveTeams.length > 0) {
+      log({ text: `${archiveTeams.length} replays recuperadas del archivo`, kind: "info" });
+    }
+  }
+
+  // ---------- Armar resultados ----------
+  const newResults: ScoutedTeam[] = [];
+  const storedReplays: StoredReplayWire[] = [];
+  for (const { replay, source, posterIsWinner, tournament } of foundReplays.values()) {
+    const parsed = parseReplayLog(replay.log);
+    storedReplays.push(
+      toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId)
+    );
+    // ¿De qué lado juega el scouteado? Primero por alt conocida, si no por el ganador
+    let slot = (["p1", "p2"] as const).find((s) => altIds.has(toId(parsed.players[s] ?? "")));
+    if (!slot && posterIsWinner && parsed.winner) {
+      slot = (["p1", "p2"] as const).find(
+        (s) => toId(parsed.players[s] ?? "") === toId(parsed.winner!)
+      );
+    }
+    if (!slot) continue;
+    const oppSlot = slot === "p1" ? "p2" : "p1";
+    const name = parsed.players[slot] ?? "?";
+    newResults.push({
+      replayId: replay.id,
+      replayUrl: `https://replay.pokemonshowdown.com/${replay.id}`,
+      format,
+      playerName: name,
+      opponentName: parsed.players[oppSlot] ?? "?",
+      uploadTime: replay.uploadtime,
+      won: parsed.winner === undefined ? undefined : toId(parsed.winner) === toId(name),
+      team: parsed.teams[slot] ?? [],
+      source,
+      tournament,
+    });
+  }
+
+  const results = [...cachedTeams, ...archiveTeams, ...newResults];
+  results.sort((a, b) => (b.uploadTime ?? 0) - (a.uploadTime ?? 0));
+
+  // ---------- Guardado en la base de datos ----------
+  if (dbAvailable && !signal.cancelled) {
+    try {
+      await dbApi("/smogon-save", {
+        smogonId,
+        format,
+        replays: storedReplays,
+        scoutReplays: [...archiveTeams, ...newResults].map((r) => ({
+          smogonId,
+          format,
+          replayId: r.replayId,
+          source: r.source ?? "publica",
+          tournament: r.tournament ?? null,
+          playerName: r.playerName,
+          won: r.won === undefined ? null : r.won ? 1 : 0,
+        })),
+        alts: [...altIds].map((id) => ({
+          smogonId,
+          altId: id,
+          altName: knownNames.get(id) ?? id,
+          source: "scout",
+        })),
+        coverage: requestedRange,
+      });
+      log({ text: "Scout guardado en la base de datos", kind: "info" });
+    } catch {
+      log({ text: "No se pudo guardar el scout en la base de datos", kind: "warn" });
+    }
+  }
+
+  log({
+    text: `Listo: ${results.length} equipos, ${altIds.size} alts identificadas`,
+    kind: "phase",
+  });
+  return results;
+}

@@ -1,0 +1,27 @@
+{
+  "name": "apa-scouter",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "build:server": "esbuild server/main.ts --bundle --platform=node --format=cjs --outfile=dist-server/main.cjs --external:@libsql/client",
+    "start": "node --env-file-if-exists=.env dist-server/main.cjs",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.17.4",
+    "@pkmn/img": "^0.3.4",
+    "node-html-parser": "^9.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.3"
+  }
+}

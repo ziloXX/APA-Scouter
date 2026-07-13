@@ -1,0 +1,170 @@
+import { parseReplayLog } from "./parser";
+import { toId } from "./normalize";
+import { dbApi, toStoredReplay, type StoredReplayWire } from "./scoutCache";
+import type { PokemonSet, ScoutedTeam, ScoutParams, ScoutProgress } from "../types";
+
+const CONCURRENCY = 15;
+/** No marcar cobertura si hay replays muy recientes: pueden faltar otras aún subiéndose */
+const FRESH_WINDOW_S = 48 * 3600;
+
+interface ReplayJson {
+  id: string;
+  format: string;
+  players?: string[];
+  log: string;
+  uploadtime?: number;
+}
+
+interface NumberRange {
+  start: number;
+  end: number;
+}
+
+async function fetchReplay(replayId: string): Promise<ReplayJson | null> {
+  try {
+    // Vía el proxy local (vite.config.ts): mismo origen, sin errores CORS en consola.
+    // Devuelve null (con status 200) cuando la replay no existe en esta tier.
+    const res = await fetch(`/showdown-replays/${replayId}.json`);
+    if (!res.ok) return null;
+    return (await res.json()) as ReplayJson | null;
+  } catch {
+    return null; // error de red: lo ignoramos y seguimos
+  }
+}
+
+/**
+ * Recorre todos los números entre start y end reconstruyendo los links de smogtours
+ * y devuelve los equipos usados por cualquiera de los usernames buscados.
+ * Los rangos ya scouteados por cualquier usuario salen de la base de datos sin
+ * tocar Showdown; el resto se descarga y queda guardado para el futuro.
+ */
+export async function scoutLiveTour(
+  params: ScoutParams,
+  onProgress: (p: ScoutProgress) => void,
+  signal?: { cancelled: boolean }
+): Promise<ScoutedTeam[]> {
+  const { format, start, end } = params;
+  const targetIds = new Set(params.usernames.map(toId).filter(Boolean));
+
+  const numbers: number[] = [];
+  for (let n = Math.min(start, end); n <= Math.max(start, end); n++) numbers.push(n);
+
+  const results: ScoutedTeam[] = [];
+  let checked = 0;
+
+  const addResultFromParsed = (
+    replayId: string,
+    uploadtime: number | undefined,
+    players: Record<string, string>,
+    teams: Record<string, PokemonSet[]>,
+    winner: string | undefined
+  ) => {
+    for (const slot of ["p1", "p2"] as const) {
+      const name = players[slot];
+      if (name && targetIds.has(toId(name))) {
+        const oppSlot = slot === "p1" ? "p2" : "p1";
+        results.push({
+          replayId,
+          replayUrl: `https://replay.pokemonshowdown.com/${replayId}`,
+          format,
+          playerName: name,
+          opponentName: players[oppSlot] ?? "?",
+          uploadTime: uploadtime,
+          won: winner === undefined ? undefined : toId(winner) === toId(name),
+          team: teams[slot] ?? [],
+        });
+      }
+    }
+  };
+
+  // ---------- Cobertura previa: qué números ya están en la base ----------
+  let coverage: NumberRange[] = [];
+  let dbAvailable = true;
+  try {
+    coverage = (await dbApi<{ coverage: NumberRange[] }>("/livetour-coverage", { format }))
+      .coverage;
+  } catch {
+    dbAvailable = false;
+  }
+  const isCovered = (n: number) => coverage.some((r) => n >= r.start && n <= r.end);
+  const cachedNums = numbers.filter(isCovered);
+  const toFetch = numbers.filter((n) => !isCovered(n));
+
+  // ---------- Números cubiertos: se resuelven desde la DB, sin tocar Showdown ----------
+  if (cachedNums.length > 0) {
+    try {
+      const ids = cachedNums.map((n) => `smogtours-${format}-${n}`);
+      const { replays } = await dbApi<{ replays: any[] }>("/replays-by-ids", { ids });
+      for (const row of replays) {
+        try {
+          const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]> };
+          addResultFromParsed(
+            row.id,
+            row.uploadtime ?? undefined,
+            { p1: row.p1_name, p2: row.p2_name },
+            data.teams,
+            row.winner_id ?? undefined
+          );
+        } catch {
+          // fila corrupta: la ignoramos
+        }
+      }
+    } catch {
+      // si la lectura falla, esos números simplemente no aportan resultados
+    }
+    checked += cachedNums.length;
+    onProgress({ checked, total: numbers.length, found: results.length });
+  }
+
+  // ---------- Números nuevos: fetch a Showdown + guardado ----------
+  const storedNew: StoredReplayWire[] = [];
+  let maxUploadtime = 0;
+  let index = 0;
+
+  const worker = async () => {
+    while (index < toFetch.length) {
+      if (signal?.cancelled) return;
+      const n = toFetch[index++];
+      const replayId = `smogtours-${format}-${n}`;
+      const replay = await fetchReplay(replayId);
+      checked++;
+
+      if (replay?.log) {
+        const parsed = parseReplayLog(replay.log);
+        storedNew.push(
+          toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId)
+        );
+        if (replay.uploadtime && replay.uploadtime > maxUploadtime) {
+          maxUploadtime = replay.uploadtime;
+        }
+        addResultFromParsed(replay.id, replay.uploadtime, parsed.players, parsed.teams, parsed.winner);
+      }
+      onProgress({ checked, total: numbers.length, found: results.length });
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, toFetch.length) }, () => worker())
+  );
+
+  // ---------- Guardar replays nuevas + cobertura ----------
+  if (dbAvailable && !signal?.cancelled && toFetch.length > 0) {
+    // Si el rango tiene replays de las últimas 48h puede haber otras aún subiéndose:
+    // guardamos las replays pero NO marcamos el rango como cubierto.
+    const isFresh =
+      storedNew.length === 0 || maxUploadtime > Date.now() / 1000 - FRESH_WINDOW_S;
+    try {
+      await dbApi("/livetour-save", {
+        format,
+        replays: storedNew,
+        coverage: isFresh ? null : { start: Math.min(...toFetch), end: Math.max(...toFetch) },
+      });
+    } catch {
+      // sin DB no hay caché, pero el scout sigue siendo válido
+    }
+  }
+
+  // Orden cronológico (por número de replay)
+  results.sort((a, b) => a.replayId.localeCompare(b.replayId, undefined, { numeric: true }));
+  return results;
+}

@@ -1,0 +1,282 @@
+import { createClient, type Client, type InArgs } from "@libsql/client";
+import { mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+
+export interface StoredReplay {
+  id: string;
+  format: string;
+  uploadtime: number | null;
+  p1Name: string;
+  p2Name: string;
+  p1Id: string;
+  p2Id: string;
+  winnerId: string | null;
+  /** JSON: { teams: { p1: PokemonSet[], p2: PokemonSet[] } } */
+  data: string;
+}
+
+export interface StoredAlt {
+  smogonId: string;
+  altId: string;
+  altName: string;
+  source: string;
+}
+
+export interface DateRange {
+  from: string; // YYYY-MM-DD
+  to: string;
+}
+
+export interface NumberRange {
+  start: number;
+  end: number;
+}
+
+export interface ScoutReplayRow {
+  smogonId: string;
+  format: string;
+  replayId: string;
+  source: string;
+  tournament: string | null;
+  playerName: string;
+  won: number | null; // 1 | 0 | null
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS replays (
+  id TEXT PRIMARY KEY,
+  format TEXT NOT NULL,
+  uploadtime INTEGER,
+  p1_name TEXT NOT NULL,
+  p2_name TEXT NOT NULL,
+  p1_id TEXT NOT NULL,
+  p2_id TEXT NOT NULL,
+  winner_id TEXT,
+  data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS replays_p1 ON replays (p1_id, format);
+CREATE INDEX IF NOT EXISTS replays_p2 ON replays (p2_id, format);
+CREATE TABLE IF NOT EXISTS alts (
+  smogon_id TEXT NOT NULL,
+  alt_id TEXT NOT NULL,
+  alt_name TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  first_seen INTEGER NOT NULL,
+  PRIMARY KEY (smogon_id, alt_id)
+);
+CREATE TABLE IF NOT EXISTS smogon_coverage (
+  smogon_id TEXT NOT NULL,
+  format TEXT NOT NULL,
+  from_date TEXT NOT NULL,
+  to_date TEXT NOT NULL,
+  scouted_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS smogon_coverage_key ON smogon_coverage (smogon_id, format);
+CREATE TABLE IF NOT EXISTS scout_replays (
+  smogon_id TEXT NOT NULL,
+  format TEXT NOT NULL,
+  replay_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  tournament TEXT,
+  player_name TEXT NOT NULL,
+  won INTEGER,
+  PRIMARY KEY (smogon_id, format, replay_id)
+);
+CREATE TABLE IF NOT EXISTS livetour_coverage (
+  format TEXT NOT NULL,
+  start_n INTEGER NOT NULL,
+  end_n INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS livetour_coverage_key ON livetour_coverage (format);
+CREATE TABLE IF NOT EXISTS shared_scouts (
+  token TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  results TEXT NOT NULL
+);`;
+
+/**
+ * Base de datos del scouter sobre libSQL: archivo local en desarrollo
+ * (file:data/scouter.db) o Turso en producción (TURSO_DATABASE_URL + token).
+ */
+export async function openDb() {
+  const url = process.env.TURSO_DATABASE_URL ?? "file:data/scouter.db";
+  if (url.startsWith("file:")) mkdirSync("data", { recursive: true });
+  const db: Client = createClient({
+    url,
+    authToken: process.env.TURSO_AUTH_TOKEN || undefined,
+  });
+  await db.executeMultiple(SCHEMA);
+
+  const all = async (sql: string, args: InArgs = []) => (await db.execute({ sql, args })).rows;
+
+  return {
+    async upsertReplays(replays: StoredReplay[]) {
+      if (replays.length === 0) return;
+      await db.batch(
+        replays.map((r) => ({
+          sql: `INSERT INTO replays (id, format, uploadtime, p1_name, p2_name, p1_id, p2_id, winner_id, data)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET data = excluded.data, winner_id = excluded.winner_id`,
+          args: [r.id, r.format, r.uploadtime, r.p1Name, r.p2Name, r.p1Id, r.p2Id, r.winnerId, r.data],
+        })),
+        "write"
+      );
+    },
+
+    getReplaysByPlayer: (format: string, playerId: string) =>
+      all(`SELECT * FROM replays WHERE format = ? AND (p1_id = ? OR p2_id = ?)`, [
+        format,
+        playerId,
+        playerId,
+      ]),
+
+    async getReplaysByIds(ids: string[]) {
+      if (ids.length === 0) return [];
+      const out: any[] = [];
+      // IN (...) por tandas para no exceder límites de parámetros
+      for (let i = 0; i < ids.length; i += 200) {
+        const chunk = ids.slice(i, i + 200);
+        const q = chunk.map(() => "?").join(",");
+        out.push(...(await all(`SELECT * FROM replays WHERE id IN (${q})`, chunk)));
+      }
+      return out;
+    },
+
+    getAlts: (smogonId: string) => all(`SELECT * FROM alts WHERE smogon_id = ?`, [smogonId]),
+
+    async addAlts(alts: StoredAlt[]) {
+      if (alts.length === 0) return;
+      const now = Date.now();
+      await db.batch(
+        alts.map((a) => ({
+          sql: `INSERT OR IGNORE INTO alts (smogon_id, alt_id, alt_name, source, first_seen) VALUES (?, ?, ?, ?, ?)`,
+          args: [a.smogonId, a.altId, a.altName, a.source, now],
+        })),
+        "write"
+      );
+    },
+
+    getSmogonCoverage: async (smogonId: string, format: string) =>
+      (await all(
+        `SELECT from_date AS "from", to_date AS "to" FROM smogon_coverage
+         WHERE smogon_id = ? AND format = ? ORDER BY from_date`,
+        [smogonId, format]
+      )) as unknown as DateRange[],
+
+    /** Agrega un rango y fusiona los solapados/adyacentes en filas mínimas */
+    async addSmogonCoverage(smogonId: string, format: string, range: DateRange) {
+      const existing = (await all(
+        `SELECT from_date AS "from", to_date AS "to" FROM smogon_coverage WHERE smogon_id = ? AND format = ?`,
+        [smogonId, format]
+      )) as unknown as DateRange[];
+      const merged = mergeDateRanges([...existing, range]);
+      const now = Date.now();
+      await db.batch(
+        [
+          { sql: `DELETE FROM smogon_coverage WHERE smogon_id = ? AND format = ?`, args: [smogonId, format] },
+          ...merged.map((r) => ({
+            sql: `INSERT INTO smogon_coverage (smogon_id, format, from_date, to_date, scouted_at) VALUES (?, ?, ?, ?, ?)`,
+            args: [smogonId, format, r.from, r.to, now] as InArgs,
+          })),
+        ],
+        "write"
+      );
+    },
+
+    getScoutReplays: (smogonId: string, format: string) =>
+      all(
+        `SELECT sr.*, r.uploadtime, r.p1_name, r.p2_name, r.p1_id, r.p2_id, r.winner_id, r.data
+         FROM scout_replays sr JOIN replays r ON r.id = sr.replay_id
+         WHERE sr.smogon_id = ? AND sr.format = ?`,
+        [smogonId, format]
+      ),
+
+    async addScoutReplays(rows: ScoutReplayRow[]) {
+      if (rows.length === 0) return;
+      await db.batch(
+        rows.map((row) => ({
+          sql: `INSERT OR REPLACE INTO scout_replays (smogon_id, format, replay_id, source, tournament, player_name, won)
+                VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [row.smogonId, row.format, row.replayId, row.source, row.tournament, row.playerName, row.won],
+        })),
+        "write"
+      );
+    },
+
+    getLivetourCoverage: async (format: string) =>
+      (await all(
+        `SELECT start_n AS start, end_n AS "end" FROM livetour_coverage WHERE format = ? ORDER BY start_n`,
+        [format]
+      )) as unknown as NumberRange[],
+
+    async addLivetourCoverage(format: string, range: NumberRange) {
+      const existing = (await all(
+        `SELECT start_n AS start, end_n AS "end" FROM livetour_coverage WHERE format = ?`,
+        [format]
+      )) as unknown as NumberRange[];
+      const merged = mergeNumberRanges([...existing, range]);
+      await db.batch(
+        [
+          { sql: `DELETE FROM livetour_coverage WHERE format = ?`, args: [format] },
+          ...merged.map((r) => ({
+            sql: `INSERT INTO livetour_coverage (format, start_n, end_n) VALUES (?, ?, ?)`,
+            args: [format, r.start, r.end] as InArgs,
+          })),
+        ],
+        "write"
+      );
+    },
+
+    async saveSharedScout(kind: string, summary: string, results: string): Promise<string> {
+      const token = randomUUID().replace(/-/g, "").slice(0, 12);
+      await db.execute({
+        sql: `INSERT INTO shared_scouts (token, created_at, kind, summary, results) VALUES (?, ?, ?, ?, ?)`,
+        args: [token, Date.now(), kind, summary, results],
+      });
+      return token;
+    },
+
+    async getSharedScout(token: string) {
+      const rows = await all(`SELECT * FROM shared_scouts WHERE token = ?`, [token]);
+      return rows[0] ?? null;
+    },
+  };
+}
+
+export type ScouterDb = Awaited<ReturnType<typeof openDb>>;
+
+function mergeDateRanges(ranges: DateRange[]): DateRange[] {
+  const sorted = [...ranges].sort((a, b) => a.from.localeCompare(b.from));
+  const merged: DateRange[] = [];
+  for (const r of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && r.from <= addDays(last.to, 1)) {
+      if (r.to > last.to) last.to = r.to;
+    } else {
+      merged.push({ ...r });
+    }
+  }
+  return merged;
+}
+
+function mergeNumberRanges(ranges: NumberRange[]): NumberRange[] {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start);
+  const merged: NumberRange[] = [];
+  for (const r of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && r.start <= last.end + 1) {
+      if (r.end > last.end) last.end = r.end;
+    } else {
+      merged.push({ ...r });
+    }
+  }
+  return merged;
+}
+
+export function addDays(date: string, days: number): string {
+  const d = new Date(date + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
