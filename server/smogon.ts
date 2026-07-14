@@ -4,7 +4,11 @@ const BASE = "https://www.smogon.com/forums";
 
 // Relay opcional (Cloudflare Worker) para hosts cuyas IPs Smogon bloquea (ej. Render).
 // Si SMOGON_RELAY_URL está definida, todo el tráfico a smogon.com pasa por ahí.
-const RELAY_URL = (process.env.SMOGON_RELAY_URL ?? "").replace(/\/$/, "");
+const RELAY_URL = (() => {
+  let u = (process.env.SMOGON_RELAY_URL ?? "").trim().replace(/\/$/, "");
+  if (u && !/^https?:\/\//.test(u)) u = "https://" + u; // tolerar URL sin esquema
+  return u;
+})();
 const RELAY_KEY = process.env.SMOGON_RELAY_KEY ?? "";
 const REPLAY_RE = /https?:\/\/replay\.pokemonshowdown\.com\/[A-Za-z0-9][A-Za-z0-9-]*/g;
 
