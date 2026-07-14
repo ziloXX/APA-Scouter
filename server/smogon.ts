@@ -1,6 +1,11 @@
 import { parse, type HTMLElement } from "node-html-parser";
 
 const BASE = "https://www.smogon.com/forums";
+
+// Relay opcional (Cloudflare Worker) para hosts cuyas IPs Smogon bloquea (ej. Render).
+// Si SMOGON_RELAY_URL está definida, todo el tráfico a smogon.com pasa por ahí.
+const RELAY_URL = (process.env.SMOGON_RELAY_URL ?? "").replace(/\/$/, "");
+const RELAY_KEY = process.env.SMOGON_RELAY_KEY ?? "";
 const REPLAY_RE = /https?:\/\/replay\.pokemonshowdown\.com\/[A-Za-z0-9][A-Za-z0-9-]*/g;
 
 export interface SearchHit {
@@ -86,7 +91,12 @@ export class SmogonClient {
 
   /** fetch con cookies y seguimiento manual de redirects (para capturar set-cookie) */
   private async request(url: string, init: RequestInit = {}, hops = 0): Promise<Response> {
-    const res = await fetch(url, {
+    // La lógica trabaja siempre con URLs de smogon.com; el reemplazo por el
+    // relay ocurre solo en el momento del fetch
+    const fetchUrl = RELAY_URL
+      ? url.replace(/^https:\/\/www\.smogon\.com/, RELAY_URL)
+      : url;
+    const res = await fetch(fetchUrl, {
       ...init,
       redirect: "manual",
       headers: {
@@ -100,6 +110,7 @@ export class SmogonClient {
         "sec-fetch-mode": "navigate",
         "sec-fetch-site": "same-origin",
         cookie: this.cookieHeader(),
+        ...(RELAY_URL ? { "x-relay-key": RELAY_KEY } : {}),
         ...(init.headers ?? {}),
       },
     });
