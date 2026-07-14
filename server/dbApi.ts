@@ -106,7 +106,11 @@ export function createDbApi(): Connect.NextHandleFunction {
           return json(res, 404, { error: "Endpoint desconocido" });
       }
     } catch (e) {
-      return json(res, 500, { error: e instanceof Error ? e.message : String(e) });
+      // El detalle queda en los logs del servidor; al público solo un genérico
+      console.error("[api/db]", req.url, e);
+      return json(res, 500, {
+        error: "El scouter tuvo un problema al guardar o leer datos. Probá de nuevo en unos minutos.",
+      });
     }
   };
 }

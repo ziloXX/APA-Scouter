@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { SmogonLogEntry } from "../lib/smogonScout";
 
 interface Props {
@@ -5,39 +6,37 @@ interface Props {
   onCancel: () => void;
 }
 
+// Mensajes genéricos: no revelan la lógica interna del scouter
+const MESSAGES = [
+  "Recopilando información…",
+  "Procesando datos…",
+  "Analizando resultados…",
+  "Esto puede tardar unos minutos…",
+];
+
 export function SmogonScoutingScreen({ log, onCancel }: Props) {
-  // Solo mostramos los títulos de fase (y avisos importantes), sin el detalle
-  const phases = log.filter((e) => e.kind === "phase");
-  const warns = log.filter((e) => e.kind === "warn");
+  const [msgIndex, setMsgIndex] = useState(0);
+
+  useEffect(() => {
+    const id = setInterval(() => setMsgIndex((i) => (i + 1) % MESSAGES.length), 5000);
+    return () => clearInterval(id);
+  }, []);
+
+  const hasWarn = log.some((e) => e.kind === "warn");
 
   return (
     <div className="card scouting-screen smogon-log-screen">
-      <h2>Scouteando en Smogon…</h2>
-      <p className="hint">
-        El buscador del foro limita la frecuencia de consultas, así que esto puede tardar
-        unos minutos.
-      </p>
+      <h2>Scouteando…</h2>
+      <p className="hint">La búsqueda es profunda, puede tardar unos minutos.</p>
       <div className="smogon-phases">
-        {phases.map((entry, i) => (
-          <div key={i} className="phase-line">
-            {i < phases.length - 1 ? (
-              <span className="phase-check">✓</span>
-            ) : (
-              <span className="spinner" />
-            )}
-            {entry.text}
-          </div>
-        ))}
-        {phases.length === 0 && (
-          <div className="phase-line">
-            <span className="spinner" /> Iniciando…
+        <div className="phase-line">
+          <span className="spinner" /> {MESSAGES[msgIndex]}
+        </div>
+        {hasWarn && (
+          <div className="phase-line log-warn">
+            ⚠ Una parte de la búsqueda tuvo problemas; el resultado podría estar incompleto.
           </div>
         )}
-        {warns.map((entry, i) => (
-          <div key={"w" + i} className="phase-line log-warn">
-            ⚠ {entry.text}
-          </div>
-        ))}
       </div>
       <button onClick={onCancel}>Cancelar</button>
     </div>
