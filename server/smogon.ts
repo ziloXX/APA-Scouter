@@ -122,13 +122,15 @@ export class SmogonClient {
   private extractToken(html: string): string {
     const m = html.match(/name="_xfToken"\s+value="([^"]+)"/);
     if (!m) {
-      if (/just a moment|challenge-platform|cf-chl|turnstile/i.test(html)) {
+      if (/just a moment|challenge-platform|cf-chl|turnstile|been blocked|attention required/i.test(html)) {
         throw new Error(
-          "Cloudflare está bloqueando el acceso a Smogon desde este servidor (challenge anti-bot)"
+          "Cloudflare está bloqueando el acceso a Smogon desde este servidor (anti-bot)"
         );
       }
-      console.error("[smogon] página sin token CSRF, inicio:", html.slice(0, 300));
-      throw new Error("No se encontró el token CSRF de Smogon");
+      // Incluir el inicio de la página en el error para diagnosticar en producción
+      const snippet = html.slice(0, 180).replace(/\s+/g, " ").trim();
+      console.error("[smogon] página sin token CSRF:", html.slice(0, 500));
+      throw new Error(`Smogon devolvió una página inesperada: "${snippet}"`);
     }
     return m[1];
   }
