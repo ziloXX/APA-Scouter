@@ -314,11 +314,53 @@ export async function scoutSmogon(
      * cada rival en busca de replays donde nuestro scouteado perdió.
      */
     const scanThread = async (threadId: number, threadTitle: string, serie: string) => {
-      let thread: { title: string; posts: ThreadPost[] };
+      // Posts ya cacheados de scouts anteriores: solo bajamos desde la última
+      // página conocida (que se relee por si sumó posts nuevos)
+      let cachedPosts: ThreadPost[] = [];
+      let fromPage = 1;
+      if (dbAvailable) {
+        try {
+          const tc = await dbApi<{ posts: any[]; lastPage: number }>("/thread-posts/get", {
+            threadId,
+          });
+          if (tc.lastPage > 0) {
+            fromPage = tc.lastPage;
+            cachedPosts = tc.posts
+              .filter((p) => Number(p.page) < tc.lastPage)
+              .map((p) => ({
+                author: p.author,
+                postId: Number(p.post_id),
+                page: Number(p.page),
+                text: p.text,
+                replayLinks: JSON.parse(p.links) as string[],
+              }));
+          }
+        } catch {
+          // sin caché de thread: lectura completa
+        }
+      }
+
+      let fresh: { title: string; posts: ThreadPost[]; lastPage?: number };
       try {
-        thread = await api("/thread", { threadId });
+        fresh = await api("/thread", { threadId, fromPage });
       } catch {
         return;
+      }
+      const thread = { posts: [...cachedPosts, ...fresh.posts] };
+
+      if (dbAvailable && fresh.posts.length > 0) {
+        dbApi("/thread-posts/add", {
+          threadId,
+          posts: fresh.posts
+            .filter((p) => p.postId)
+            .map((p) => ({
+              post_id: p.postId,
+              page: p.page,
+              author: p.author,
+              text: p.text,
+              links: JSON.stringify(p.replayLinks),
+            })),
+        }).catch(() => {});
       }
 
       // 0) bajar en paralelo todas las replays de la tier que haya en el thread

@@ -74,7 +74,11 @@ export function createSmogonApi(accounts: SmogonAccount[]): Connect.NextHandleFu
         }
         case "/thread": {
           if (!body.threadId) return json(res, 400, { error: "threadId requerido" });
-          return json(res, 200, await pickAny().fetchThread(Number(body.threadId), body.maxPages));
+          return json(
+            res,
+            200,
+            await pickAny().fetchThread(Number(body.threadId), body.maxPages, body.fromPage)
+          );
         }
         default:
           return json(res, 404, { error: "Endpoint desconocido" });

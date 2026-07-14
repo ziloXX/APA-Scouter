@@ -94,6 +94,15 @@ export function createDbApi(): Connect.NextHandleFunction {
           if (body.coverage) await d.addLivetourCoverage(body.format, body.coverage);
           return json(res, 200, { ok: true });
         }
+        case "/thread-posts/get": {
+          if (!body.threadId) return json(res, 400, { error: "threadId requerido" });
+          return json(res, 200, await d.getThreadPosts(Number(body.threadId)));
+        }
+        case "/thread-posts/add": {
+          if (!body.threadId) return json(res, 400, { error: "threadId requerido" });
+          await d.addThreadPosts(Number(body.threadId), body.posts ?? []);
+          return json(res, 200, { ok: true });
+        }
         case "/shared": {
           const token = await d.saveSharedScout(
             body.kind ?? "smogon",

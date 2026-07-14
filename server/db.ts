@@ -88,6 +88,15 @@ CREATE TABLE IF NOT EXISTS livetour_coverage (
   end_n INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS livetour_coverage_key ON livetour_coverage (format);
+CREATE TABLE IF NOT EXISTS thread_posts (
+  thread_id INTEGER NOT NULL,
+  post_id INTEGER NOT NULL,
+  page INTEGER NOT NULL,
+  author TEXT NOT NULL,
+  text TEXT NOT NULL,
+  links TEXT NOT NULL,
+  PRIMARY KEY (thread_id, post_id)
+);
 CREATE TABLE IF NOT EXISTS shared_scouts (
   token TEXT PRIMARY KEY,
   created_at INTEGER NOT NULL,
@@ -225,6 +234,31 @@ export async function openDb() {
             args: [format, r.start, r.end] as InArgs,
           })),
         ],
+        "write"
+      );
+    },
+
+    /** Posts cacheados de un thread + hasta qué página se leyó */
+    async getThreadPosts(threadId: number) {
+      const posts = await all(
+        `SELECT post_id, page, author, text, links FROM thread_posts WHERE thread_id = ? ORDER BY post_id`,
+        [threadId]
+      );
+      let lastPage = 0;
+      for (const p of posts as any[]) if (Number(p.page) > lastPage) lastPage = Number(p.page);
+      return { posts, lastPage };
+    },
+
+    async addThreadPosts(
+      threadId: number,
+      posts: Array<{ post_id: number; page: number; author: string; text: string; links: string }>
+    ) {
+      if (posts.length === 0) return;
+      await db.batch(
+        posts.map((p) => ({
+          sql: `INSERT OR REPLACE INTO thread_posts (thread_id, post_id, page, author, text, links) VALUES (?, ?, ?, ?, ?, ?)`,
+          args: [threadId, p.post_id, p.page, p.author, p.text, p.links],
+        })),
         "write"
       );
     },

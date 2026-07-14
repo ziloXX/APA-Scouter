@@ -288,19 +288,21 @@ export class SmogonClient {
   }
 
   /**
-   * Lee un thread completo página por página (sin pasar por el buscador,
-   * así evitamos el anti-flood durante la reconstrucción de torneos).
+   * Lee un thread página por página (sin pasar por el buscador, así evitamos
+   * el anti-flood). Con fromPage > 1 lee solo desde esa página en adelante:
+   * los scouts repetidos cachean las páginas viejas en la DB.
    */
-  async fetchThread(threadId: number, maxPages = 60): Promise<{
+  async fetchThread(threadId: number, maxPages = 60, fromPage = 1): Promise<{
     title: string;
     posts: ThreadPost[];
+    lastPage: number;
   }> {
     await this.ensureLogin();
     let title = "";
     const posts: ThreadPost[] = [];
-    let lastPage = 1;
+    let lastPage = Math.max(1, fromPage);
 
-    for (let page = 1; page <= Math.min(maxPages, lastPage === 1 ? maxPages : lastPage); page++) {
+    for (let page = Math.max(1, fromPage); page <= Math.min(maxPages, lastPage); page++) {
       const html = await this.getHtml(`${BASE}/threads/${threadId}/page-${page}`);
       const root = parse(html);
       if (!title) {
@@ -332,6 +334,6 @@ export class SmogonClient {
       if (page >= lastPage) break;
       await sleep(250); // ser amables con Smogon
     }
-    return { title, posts };
+    return { title, posts, lastPage };
   }
 }
