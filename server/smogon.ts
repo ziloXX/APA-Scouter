@@ -90,7 +90,15 @@ export class SmogonClient {
       ...init,
       redirect: "manual",
       headers: {
-        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) APA-Scouter",
+        // Headers de navegador real: Cloudflare desconfía de fetch pelado desde datacenters
+        "user-agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        accept:
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "accept-language": "en-US,en;q=0.9,es;q=0.8",
+        "sec-fetch-dest": "document",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-site": "same-origin",
         cookie: this.cookieHeader(),
         ...(init.headers ?? {}),
       },
@@ -113,7 +121,15 @@ export class SmogonClient {
 
   private extractToken(html: string): string {
     const m = html.match(/name="_xfToken"\s+value="([^"]+)"/);
-    if (!m) throw new Error("No se encontró el token CSRF de Smogon");
+    if (!m) {
+      if (/just a moment|challenge-platform|cf-chl|turnstile/i.test(html)) {
+        throw new Error(
+          "Cloudflare está bloqueando el acceso a Smogon desde este servidor (challenge anti-bot)"
+        );
+      }
+      console.error("[smogon] página sin token CSRF, inicio:", html.slice(0, 300));
+      throw new Error("No se encontró el token CSRF de Smogon");
+    }
     return m[1];
   }
 
