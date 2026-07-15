@@ -646,6 +646,20 @@ button:disabled {
   padding: 0 0.45rem;
 }
 
+/* Banner de actualización en segundo plano */
+.refresh-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.55rem 0.9rem;
+  margin-bottom: 0.7rem;
+  border-radius: 9px;
+  font-size: 0.84rem;
+  color: var(--celeste-bright);
+  background: rgba(116, 172, 223, 0.08);
+  border: 1px solid var(--border);
+}
+
 /* Barra sobre la lista de equipos */
 .results-toolbar {
   display: flex;

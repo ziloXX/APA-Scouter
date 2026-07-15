@@ -42,6 +42,8 @@ export default function App() {
   const [sharedError, setSharedError] = useState(false);
   const [locked, setLocked] = useState(false);
   const [keyInput, setKeyInput] = useState("");
+  /** true mientras el scout cacheado se actualiza en segundo plano */
+  const [refreshing, setRefreshing] = useState(false);
 
   // En producción el server exige la clave de la comunidad: si falta, bloquear
   useEffect(() => {
@@ -78,8 +80,10 @@ export default function App() {
   }, []);
 
   const newScout = () => {
+    cancelRef.current.cancelled = true; // frenar cualquier refresco en segundo plano
     history.replaceState(null, "", location.pathname);
     setSharedError(false);
+    setRefreshing(false);
     setScreen("form");
   };
 
@@ -102,31 +106,48 @@ export default function App() {
     setScreen("analysis");
   };
 
+  const smogonSummary = (p: SmogonScoutParams, teams: ScoutedTeam[]) => {
+    const alts = [...new Set(teams.map((t) => t.playerName))];
+    return [
+      { label: "Rival (Smogon)", value: p.smogonUser },
+      { label: "Tier", value: p.format },
+      ...(p.from || p.to
+        ? [{ label: "Fechas", value: `${p.from || "…"} → ${p.to || "hoy"}` }]
+        : []),
+      ...(alts.length > 0 ? [{ label: "Alts vistas", value: alts.join(", ") }] : []),
+    ];
+  };
+
   const startSmogon = async (p: SmogonScoutParams) => {
     setScreen("scouting-smogon");
     setSmogonLog([]);
+    setRefreshing(false);
     cancelRef.current = { cancelled: false };
+    const run = cancelRef.current;
 
     try {
       const teams = await scoutSmogon(
         p,
         (entry) => setSmogonLog((prev) => [...prev, entry]),
-        cancelRef.current
+        run,
+        // Scout ya cacheado: mostrar el análisis AL INSTANTE y seguir
+        // buscando novedades en segundo plano
+        (cached) => {
+          if (run.cancelled) return;
+          setResults(cached);
+          setSummary(smogonSummary(p, cached));
+          setRefreshing(true);
+          setScreen("analysis");
+        }
       );
-      if (cancelRef.current.cancelled) return;
-      const alts = [...new Set(teams.map((t) => t.playerName))];
+      if (run.cancelled) return;
       setResults(teams);
-      setSummary([
-        { label: "Rival (Smogon)", value: p.smogonUser },
-        { label: "Tier", value: p.format },
-        ...(p.from || p.to
-          ? [{ label: "Fechas", value: `${p.from || "…"} → ${p.to || "hoy"}` }]
-          : []),
-        ...(alts.length > 0 ? [{ label: "Alts vistas", value: alts.join(", ") }] : []),
-      ]);
+      setSummary(smogonSummary(p, teams));
+      setRefreshing(false);
       setScreen("analysis");
     } catch (e) {
-      if (cancelRef.current.cancelled) return;
+      if (run.cancelled) return;
+      setRefreshing(false);
       setSmogonLog((prev) => [
         ...prev,
         { text: e instanceof Error ? e.message : String(e), kind: "warn" },
@@ -215,7 +236,12 @@ export default function App() {
         <SmogonScoutingScreen log={smogonLog} onCancel={cancelScout} />
       )}
       {screen === "analysis" && (
-        <Analysis results={results} summary={summary} onNewScout={newScout} />
+        <Analysis
+          results={results}
+          summary={summary}
+          refreshing={refreshing}
+          onNewScout={newScout}
+        />
       )}
     </div>
   );

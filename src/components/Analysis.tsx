@@ -13,6 +13,8 @@ interface Props {
   results: ScoutedTeam[];
   /** Pares etiqueta/valor para el resumen de la barra lateral */
   summary: Array<{ label: string; value: string }>;
+  /** true mientras se buscan novedades en segundo plano (scout cacheado) */
+  refreshing?: boolean;
   onNewScout: () => void;
 }
 
@@ -20,7 +22,7 @@ type ViewMode = "teams" | "usage" | "moves";
 
 const PAGE_SIZES = [5, 10, 20, 50];
 
-export function Analysis({ results, summary, onNewScout }: Props) {
+export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
   const [view, setView] = useState<ViewMode>("teams");
 
   // --- Filtro de torneos (aplica a ambas vistas) ---
@@ -333,6 +335,12 @@ export function Analysis({ results, summary, onNewScout }: Props) {
       </aside>
 
       <main className="results">
+        {refreshing && (
+          <div className="refresh-banner">
+            <span className="spinner" /> Buscando partidas nuevas… (los resultados se actualizan
+            solos)
+          </div>
+        )}
         {results.length === 0 ? (
           <div className="card empty">
             <h3>No se encontraron partidas</h3>

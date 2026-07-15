@@ -149,6 +149,16 @@ interface FoundReplay {
 
 const DEFAULT_FROM = "2007-01-01";
 
+/** Ejecuta fn sobre items con un tope de concurrencia */
+async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (i < items.length) await fn(items[i++]);
+    })
+  );
+}
+
 /**
  * Smogon Scouter: obtiene replays (incluso privadas) desde los posts del usuario en
  * el foro, reconstruye torneos para encontrar sus derrotas, junta sus alts y
@@ -159,7 +169,9 @@ const DEFAULT_FROM = "2007-01-01";
 export async function scoutSmogon(
   params: SmogonScoutParams,
   log: Log,
-  signal: { cancelled: boolean }
+  signal: { cancelled: boolean },
+  /** Si hay equipos en caché, se entregan al instante por acá mientras el resto sigue en segundo plano */
+  onPartial?: (teams: ScoutedTeam[]) => void
 ): Promise<ScoutedTeam[]> {
   const { smogonUser, format } = params;
   const smogonId = toId(smogonUser);
@@ -225,6 +237,11 @@ export async function scoutSmogon(
     log({ text: "Base de datos no disponible: scouting completo sin caché", kind: "warn" });
   }
 
+  // Si ya hay equipos cacheados, mostrarlos YA: el resto corre en segundo plano
+  if (cachedTeams.length > 0 && onPartial && !signal.cancelled) {
+    onPartial([...cachedTeams].sort((a, b) => (b.uploadTime ?? 0) - (a.uploadTime ?? 0)));
+  }
+
   const replayCache = new Map<string, ReplayJson | null>();
   const cachedFetch = async (slug: string): Promise<ReplayJson | null> => {
     if (!replayCache.has(slug)) replayCache.set(slug, await fetchReplayBySlug(slug));
@@ -247,8 +264,35 @@ export async function scoutSmogon(
   const userPosts: Array<{ hit: SearchHit; text: string; replayLinks: string[] }> = [];
 
   if (gaps.length > 0) {
+    // Las búsquedas de menciones (fase 3.5) arrancan YA, en paralelo con la fase 1:
+    // el pool de cuentas las reparte y se consumen más adelante
+    const mentionNames = [smogonUser, ...params.alts];
+    const mentionHitsPromise = (async () => {
+      const out: SearchHit[] = [];
+      for (const gap of gaps) {
+        for (const name of mentionNames) {
+          if (signal.cancelled) return out;
+          try {
+            // Los pairings se postean AL INICIO de la ronda, que puede ser previo
+            // al rango pedido: buscamos desde 30 días antes (las replays igual se
+            // filtran por el rango al procesarlas)
+            const { hits } = await api<{ hits: SearchHit[] }>("/search-posts", {
+              keywords: `"${name}"`,
+              newerThan: gap.from !== DEFAULT_FROM ? addDays(gap.from, -30) : undefined,
+              olderThan: gap.to !== today() ? gap.to : undefined,
+            });
+            out.push(...hits);
+          } catch {
+            log({ text: "La búsqueda de menciones tuvo problemas", kind: "warn" });
+          }
+        }
+      }
+      return out;
+    })();
+
     // ---------- FASE 1: posts del propio usuario en Smogon (solo rangos faltantes) ----------
     log({ text: `Buscando posts de ${smogonUser} en Smogon…`, kind: "phase" });
+    const gapHits: SearchHit[] = [];
     for (const gap of gaps) {
       if (signal.cancelled) return [];
       const { hits } = await api<{ hits: SearchHit[] }>("/search-posts", {
@@ -257,14 +301,20 @@ export async function scoutSmogon(
         newerThan: gap.from !== DEFAULT_FROM ? gap.from : undefined,
         olderThan: gap.to !== today() ? gap.to : undefined,
       });
-      for (const hit of hits) {
-        if (signal.cancelled) return [];
+      gapHits.push(...hits);
+    }
+    await mapLimit(gapHits, 5, async (hit) => {
+      if (signal.cancelled) return;
+      try {
         const post = await api<{ text: string; replayLinks: string[] }>("/post", {
           url: hit.postUrl,
         });
         userPosts.push({ hit, ...post });
+      } catch {
+        log({ text: "No se pudo leer un post", kind: "warn" });
       }
-    }
+    });
+    if (signal.cancelled) return [];
     log({ text: `${userPosts.length} posts encontrados`, kind: "info" });
 
     const ownSlugs = new Map<string, string>(); // slug -> torneo
@@ -452,97 +502,69 @@ export async function scoutSmogon(
       if (signal.cancelled) return [];
       log({ text: `Serie: ${serie}`, kind: "info" });
 
-      // Threads donde el usuario ya posteó: pueden tener MÁS rondas adentro
-      // (torneos de un solo thread, ej. "... - Playoffs")
-      const scannedOwn = new Set<number>();
+      // Threads a escanear: los propios de la serie (pueden tener MÁS rondas
+      // adentro, ej. "... - Playoffs") + los hermanos por título
+      const entries = new Map<number, string>();
       for (const post of userPosts) {
-        if (signal.cancelled) return [];
         const tid = post.hit.threadId;
-        if (tid && !scannedOwn.has(tid) && seriesOf(post.hit.title) === serie) {
-          scannedOwn.add(tid);
-          await scanThread(tid, post.hit.title, serie);
-        }
+        if (tid && seriesOf(post.hit.title) === serie) entries.set(tid, post.hit.title);
       }
-
-      // Threads hermanos de la serie (weeks/rounds/semis/finals separados)
-      let siblings: SearchHit[] = [];
       try {
         const r = await api<{ hits: SearchHit[] }>("/search-posts", {
           keywords: `"${serie}"`,
           titleOnly: true,
           newerThan: gaps[0].from !== DEFAULT_FROM ? gaps[0].from : undefined,
         });
-        siblings = r.hits;
-      } catch (e) {
-        log({ text: `No pude listar los threads de ${serie}: ${e}`, kind: "warn" });
-        continue;
-      }
-
-      const threadIds = new Map<number, string>();
-      for (const s of siblings) {
-        if (
-          s.threadId &&
-          !coveredThreads.has(s.threadId) &&
-          !scannedOwn.has(s.threadId) &&
-          s.title.toLowerCase().startsWith(serie.toLowerCase())
-        ) {
-          threadIds.set(s.threadId, s.title);
+        for (const s of r.hits) {
+          if (
+            s.threadId &&
+            !entries.has(s.threadId) &&
+            !coveredThreads.has(s.threadId) &&
+            s.title.toLowerCase().startsWith(serie.toLowerCase())
+          ) {
+            entries.set(s.threadId, s.title);
+          }
         }
+      } catch {
+        log({ text: `No pude listar los threads de ${serie}`, kind: "warn" });
       }
 
-      for (const [threadId, threadTitle] of threadIds.entries()) {
-        if (signal.cancelled) return [];
+      // Escaneo en paralelo (4 threads a la vez)
+      await mapLimit([...entries.entries()], 4, async ([threadId, threadTitle]) => {
+        if (signal.cancelled) return;
         log({ text: `Revisando ${threadTitle}…`, kind: "info" });
         await scanThread(threadId, threadTitle, serie);
         coveredThreads.add(threadId);
-      }
+      });
     }
 
     // ---------- FASE 3.5: torneos donde SOLO perdió (búsqueda por menciones) ----------
     // Si nunca posteó una victoria en un torneo, no hay serie que reconstruir desde
-    // sus posts. Pero los pairings ("X vs usuario") lo MENCIONAN: buscamos su nombre
-    // como texto, juntamos los threads con pinta de torneo y los pasamos por el
-    // mismo escáner (que solo acepta replays con pairing + tier correctos).
+    // sus posts. Pero los pairings ("X vs usuario") lo MENCIONAN: las búsquedas ya
+    // corrieron en paralelo desde el arranque; acá filtramos los threads con pinta
+    // de torneo y los pasamos por el mismo escáner.
     log({ text: "Buscando torneos donde solo tuvo derrotas…", kind: "phase" });
-    const mentionNames = [smogonUser, ...params.alts];
     const mentionThreads = new Map<number, string>();
-    for (const gap of gaps) {
-      for (const name of mentionNames) {
-        if (signal.cancelled) return [];
-        try {
-          // Los pairings se postean AL INICIO de la ronda, que puede ser previo al
-          // rango pedido: buscamos menciones desde 30 días antes (las replays
-          // igual se filtran por el rango al procesarlas).
-          const { hits } = await api<{ hits: SearchHit[] }>("/search-posts", {
-            keywords: `"${name}"`,
-            newerThan: gap.from !== DEFAULT_FROM ? addDays(gap.from, -30) : undefined,
-            olderThan: gap.to !== today() ? gap.to : undefined,
-          });
-          for (const h of hits) {
-            if (!h.threadId || coveredThreads.has(h.threadId) || mentionThreads.has(h.threadId))
-              continue;
-            if (toId(h.author) === smogonId) continue; // sus posts ya se procesaron en fase 1
-            // El pairing va en el POST (snippet con "vs"); del título importa la tier
-            const titleId = toId(h.title);
-            const looksLikeTournament =
-              /\bvs\.?\b/i.test(h.snippet) ||
-              tierIds.some((t) => titleId.includes(t)) ||
-              /week|round|semifinal|quarterfinal|final|playoff|qualifier|cup|classic|open/i.test(
-                h.title
-              );
-            if (looksLikeTournament) mentionThreads.set(h.threadId, h.title);
-          }
-        } catch (e) {
-          log({ text: `Búsqueda de menciones falló: ${e}`, kind: "warn" });
-        }
-      }
+    for (const h of await mentionHitsPromise) {
+      if (!h.threadId || coveredThreads.has(h.threadId) || mentionThreads.has(h.threadId))
+        continue;
+      if (toId(h.author) === smogonId) continue; // sus posts ya se procesaron en fase 1
+      // El pairing va en el POST (snippet con "vs"); del título importa la tier
+      const titleId = toId(h.title);
+      const looksLikeTournament =
+        /\bvs\.?\b/i.test(h.snippet) ||
+        tierIds.some((t) => titleId.includes(t)) ||
+        /week|round|semifinal|quarterfinal|final|playoff|qualifier|cup|classic|open/i.test(
+          h.title
+        );
+      if (looksLikeTournament) mentionThreads.set(h.threadId, h.title);
     }
-    for (const [threadId, title] of mentionThreads.entries()) {
-      if (signal.cancelled) return [];
+    await mapLimit([...mentionThreads.entries()], 4, async ([threadId, title]) => {
+      if (signal.cancelled) return;
       log({ text: `Revisando ${title}…`, kind: "info" });
       await scanThread(threadId, title, seriesOf(title));
       coveredThreads.add(threadId);
-    }
+    });
   } else {
     log({ text: "Todo el período pedido ya estaba scouteado: usando el caché", kind: "phase" });
   }
