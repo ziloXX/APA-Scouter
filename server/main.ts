@@ -105,6 +105,10 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.setHeader("content-type", MIME[extname(file)] ?? "application/octet-stream");
     if (path.startsWith("/assets/")) {
       res.setHeader("cache-control", "public, max-age=31536000, immutable");
+    } else {
+      // El HTML debe revalidarse siempre: si no, tras un deploy el navegador
+      // puede seguir corriendo la versión vieja de la lógica de scouting
+      res.setHeader("cache-control", "no-cache");
     }
     res.end(data);
   } catch {
