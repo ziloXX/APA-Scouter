@@ -101,23 +101,33 @@ function tierAliases(format: string): string[] {
 /** ¿El prefijo de un pairing ("ADV LC:") nombra una tier? */
 const TIER_PREFIX_RE = /^(rby|gsc|adv|dpp|dp|bw|xy|oras|sm|usum|usm|ss|swsh|sv|gen\d)/;
 
-/** "LCPL XV - Week One" -> "LCPL XV" */
+/**
+ * Nombre de la serie/torneo a partir del título del thread, cortando la etapa
+ * tenga el formato que tenga: "LCPL XV - Week One" -> "LCPL XV",
+ * "ADPL 8 Week 8" -> "ADPL 8", "DPP Cup XII - Round 2" -> "DPP Cup XII".
+ */
 function seriesOf(title: string): string {
   const clean = title.trim();
+  const m = clean.match(
+    /^(.*?)\s*(?:[-–—:]\s*)?(?:week|round|semifinal|quarterfinal|final|playoff|qualifier|tiebreak)\w*\b/i
+  );
+  if (m && m[1].trim().length >= 3) {
+    return m[1].trim().replace(/\s*[-–—:]\s*$/, "");
+  }
   const idx = clean.lastIndexOf(" - ");
   return idx > 0 ? clean.slice(0, idx).trim() : clean;
 }
 
 /**
- * Busca en un texto la línea de pairing "X vs Y" que involucre a alguno de los nombres.
- * En torneos multi-tier el pairing lleva prefijo de tier ("ADV LC: X vs Y"): si el
- * prefijo nombra una tier distinta a la buscada, esa línea se ignora.
+ * Extrae todas las líneas de pairing "X vs Y" de un texto. En torneos multi-tier
+ * el pairing lleva prefijo de tier ("ADV LC: X vs Y"): si el prefijo nombra una
+ * tier distinta a la buscada, esa línea se ignora.
  */
-function findOpponentInPairings(
+function extractPairings(
   text: string,
-  names: Set<string>,
   tierIds: string[]
-): string | null {
+): Array<{ left: string; right: string }> {
+  const out: Array<{ left: string; right: string }> = [];
   for (const rawLine of text.split("\n")) {
     const line = rawLine.trim();
     if (line.length > 120) continue;
@@ -130,13 +140,11 @@ function findOpponentInPairings(
       if (TIER_PREFIX_RE.test(pid) && !tierIds.includes(pid)) continue;
     }
     const clean = (s: string) => s.replace(/[*_~[\]()]/g, "").trim();
-    const left = clean(rawLeft);
-    const right = clean(rawRight);
-    if (names.has(toId(left))) return right;
-    if (names.has(toId(right))) return left;
+    out.push({ left: clean(rawLeft), right: clean(rawRight) });
   }
-  return null;
+  return out;
 }
+
 
 interface FoundReplay {
   replay: ReplayJson;
@@ -337,20 +345,29 @@ export async function scoutSmogon(
     }
 
     // ---------- FASE 2: detección de alts por conteo de victorias ----------
+    // El usuario postea sus victorias ("won ggs" + Bo3): dentro de cada post,
+    // quien ganó la MAYORÍA de las replays es él. La mayoría se evalúa POR POST
+    // para que los recaps con replays de partidas ajenas no inventen alts.
     log({ text: "Analizando ganadores para detectar alts…", kind: "phase" });
-    const winCounts = new Map<string, { name: string; wins: number }>();
-    for (const { replay } of foundReplays.values()) {
-      const parsed = parseReplayLog(replay.log);
-      if (!parsed.winner) continue;
-      const id = toId(parsed.winner);
-      const entry = winCounts.get(id) ?? { name: parsed.winner, wins: 0 };
-      entry.wins++;
-      winCounts.set(id, entry);
-    }
-    // El usuario postea sus victorias: quien más gana en sus replays es él
-    const totalOwn = [...foundReplays.values()].filter((r) => r.source === "post").length;
-    for (const [, { name, wins }] of winCounts) {
-      if (wins >= 2 || (totalOwn === 1 && wins === 1)) addAlt(name);
+    for (const post of userPosts) {
+      const winners = new Map<string, { name: string; wins: number }>();
+      let total = 0;
+      for (const url of post.replayLinks) {
+        const slug = slugFromUrl(url);
+        if (!slug || !slugMatchesFormat(slug, format)) continue;
+        const replay = replayCache.get(slug);
+        if (!replay?.log) continue;
+        const parsed = parseReplayLog(replay.log);
+        if (!parsed.winner) continue;
+        total++;
+        const id = toId(parsed.winner);
+        const entry = winners.get(id) ?? { name: parsed.winner, wins: 0 };
+        entry.wins++;
+        winners.set(id, entry);
+      }
+      if (total === 0) continue;
+      const top = [...winners.values()].sort((a, b) => b.wins - a.wins)[0];
+      if (top.wins > total - top.wins) addAlt(top.name); // mayoría estricta
     }
 
     // ---------- FASE 3: reconstrucción de torneos (sus derrotas) ----------
@@ -423,11 +440,21 @@ export async function scoutSmogon(
       }
       await prefetch(threadSlugs);
 
-      // 1) todos los rivales que enfrentó en este thread (uno por ronda)
+      // 1) pairings del thread: nuestros rivales + TODOS los participantes del torneo
+      // (los participantes juegan bajo su nombre de Smogon: si un "perdedor
+      // desconocido" figura en los pairings, es otro jugador, NO una alt nuestra)
       const opponents = new Map<string, string>(); // id -> nombre
+      const participantIds = new Set<string>();
       for (const post of thread.posts) {
-        const opp = findOpponentInPairings(post.text, altIds, tierIds);
-        if (opp && !altIds.has(toId(opp))) opponents.set(toId(opp), opp);
+        const pairings = extractPairings(post.text, tierIds);
+        for (const { left, right } of pairings) {
+          participantIds.add(toId(left));
+          participantIds.add(toId(right));
+          if (altIds.has(toId(left)) && !altIds.has(toId(right)))
+            opponents.set(toId(right), right);
+          if (altIds.has(toId(right)) && !altIds.has(toId(left)))
+            opponents.set(toId(left), left);
+        }
       }
       if (opponents.size > 0) {
         log({
@@ -436,10 +463,26 @@ export async function scoutSmogon(
         });
       }
 
-      // 2) replays posteadas por esos rivales (permite descubrir alts nuevas del perdedor)
+      // 2) recorrido cronológico "cortado" por rondas: cada post de pairings que
+      // involucra al usuario define a su rival ACTUAL; solo los posts de ESE
+      // rival (hasta el próximo pairing) pueden aportar sus derrotas. Así, en
+      // threads con todas las rondas juntas, las victorias del rival contra
+      // otras personas (rondas anteriores/posteriores) no se confunden.
+      let currentOpp: { id: string; name: string } | null = null;
       for (const post of thread.posts) {
-        const oppName = opponents.get(toId(post.author));
-        if (!oppName) continue;
+        for (const { left, right } of extractPairings(post.text, tierIds)) {
+          if (altIds.has(toId(left)) && !altIds.has(toId(right))) {
+            currentOpp = { id: toId(right), name: right };
+          } else if (altIds.has(toId(right)) && !altIds.has(toId(left))) {
+            currentOpp = { id: toId(left), name: left };
+          }
+        }
+        if (!currentOpp || toId(post.author) !== currentOpp.id) continue;
+        const oppName = currentOpp.name;
+
+        // Derrotas de jugadores desconocidos dentro de ESTE post
+        const unknownLosses: Array<{ replay: ReplayJson; loserName: string; loserId: string }> =
+          [];
         for (const url of post.replayLinks) {
           const slug = slugFromUrl(url);
           if (!slug || !slugMatchesFormat(slug, format)) continue;
@@ -460,16 +503,32 @@ export async function scoutSmogon(
             });
             log({ text: `Replay encontrada: ${replay.id}`, kind: "info" });
           } else if (winnerId && winnerId === toId(oppName) && players.length === 2) {
-            // El rival ganó y el otro jugador es desconocido => es una alt del scouteado
             const loser = players.find((p) => toId(p) !== winnerId)!;
-            addAlt(loser); // alt obtenida "desde el lado perdedor"
-            foundReplays.set(replay.id, {
-              replay,
+            unknownLosses.push({ replay, loserName: loser, loserId: toId(loser) });
+          }
+        }
+
+        // Inferencia de alt "desde el lado perdedor", con dos candados:
+        // (a) todas las derrotas desconocidas del post son del MISMO jugador
+        //     (un Bo3 contra nuestro usuario; si hay varias víctimas es un recap
+        //     de varias rondas y no se puede saber cuál es nuestro usuario), y
+        // (b) ese jugador NO figura en los pairings del torneo (si figura, es
+        //     otro participante con nombre propio, no una alt del scouteado).
+        const distinctLosers = new Set(unknownLosses.map((u) => u.loserId));
+        if (
+          unknownLosses.length > 0 &&
+          distinctLosers.size === 1 &&
+          !participantIds.has(unknownLosses[0].loserId)
+        ) {
+          addAlt(unknownLosses[0].loserName);
+          for (const u of unknownLosses) {
+            foundReplays.set(u.replay.id, {
+              replay: u.replay,
               source: "reconstruido",
               posterIsWinner: false,
               tournament: serie,
             });
-            log({ text: `Derrota encontrada: ${replay.id}`, kind: "info" });
+            log({ text: `Derrota encontrada: ${u.replay.id}`, kind: "info" });
           }
         }
       }

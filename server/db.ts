@@ -263,6 +263,18 @@ export async function openDb() {
       );
     },
 
+    /** Borra todo lo scouteado de un usuario (alts, equipos, cobertura); se reconstruye al re-scoutear */
+    async forgetUser(smogonId: string) {
+      await db.batch(
+        [
+          { sql: `DELETE FROM alts WHERE smogon_id = ?`, args: [smogonId] as InArgs },
+          { sql: `DELETE FROM scout_replays WHERE smogon_id = ?`, args: [smogonId] as InArgs },
+          { sql: `DELETE FROM smogon_coverage WHERE smogon_id = ?`, args: [smogonId] as InArgs },
+        ],
+        "write"
+      );
+    },
+
     async saveSharedScout(kind: string, summary: string, results: string): Promise<string> {
       const token = randomUUID().replace(/-/g, "").slice(0, 12);
       await db.execute({

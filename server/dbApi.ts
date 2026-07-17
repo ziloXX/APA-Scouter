@@ -103,6 +103,11 @@ export function createDbApi(): Connect.NextHandleFunction {
           await d.addThreadPosts(Number(body.threadId), body.posts ?? []);
           return json(res, 200, { ok: true });
         }
+        case "/forget": {
+          if (!body.smogonId) return json(res, 400, { error: "smogonId requerido" });
+          await d.forgetUser(String(body.smogonId));
+          return json(res, 200, { ok: true });
+        }
         case "/shared": {
           const token = await d.saveSharedScout(
             body.kind ?? "smogon",
