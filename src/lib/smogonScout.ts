@@ -112,7 +112,7 @@ function seriesOf(title: string): string {
     /^(.*?)\s*(?:[-–—:]\s*)?(?:week|round|semifinal|quarterfinal|final|playoff|qualifier|tiebreak)\w*\b/i
   );
   if (m && m[1].trim().length >= 3) {
-    return m[1].trim().replace(/\s*[-–—:]\s*$/, "");
+    return m[1].trim().replace(/[\s\-–—:[(]+$/, "");
   }
   const idx = clean.lastIndexOf(" - ");
   return idx > 0 ? clean.slice(0, idx).trim() : clean;
@@ -149,8 +149,6 @@ function extractPairings(
 interface FoundReplay {
   replay: ReplayJson;
   source: ScoutedTeam["source"];
-  /** true si sabemos que el rival scouteado GANÓ esta replay (post propio de victoria) */
-  posterIsWinner: boolean;
   /** Serie/torneo del que salió ("Públicas" para la API de Showdown) */
   tournament: string;
 }
@@ -187,10 +185,17 @@ export async function scoutSmogon(
   const altIds = new Set<string>(params.alts.map(toId).filter(Boolean));
   altIds.add(smogonId); // su nombre de Smogon suele ser también su main de Showdown
   const knownNames = new Map<string, string>(); // id -> nombre visible
-  const addAlt = (name: string) => {
+  /** Alts inferidas en ESTE scout + de qué alt salió cada inferencia (para purgas en cadena) */
+  const inferredAlts = new Set<string>();
+  const altOrigin = new Map<string, string | null>();
+  /** Todos los participantes (nombres de Smogon) vistos en pairings de torneos escaneados */
+  const tournamentParticipants = new Set<string>();
+  const addAlt = (name: string, origin: string | null = null) => {
     const id = toId(name);
     if (id && !altIds.has(id)) {
       altIds.add(id);
+      inferredAlts.add(id);
+      altOrigin.set(id, origin);
       log({ text: `Alt detectada: ${name}`, kind: "info" });
     }
     if (id && !knownNames.has(id)) knownNames.set(id, name);
@@ -340,7 +345,7 @@ export async function scoutSmogon(
       if (signal.cancelled) return [];
       const replay = await cachedFetch(slug);
       if (replay?.log && !cachedIds.has(replay.id) && inRange(replay.uploadtime)) {
-        foundReplays.set(replay.id, { replay, source: "post", posterIsWinner: true, tournament });
+        foundReplays.set(replay.id, { replay, source: "post", tournament });
       }
     }
 
@@ -348,6 +353,8 @@ export async function scoutSmogon(
     // El usuario postea sus victorias ("won ggs" + Bo3): dentro de cada post,
     // quien ganó la MAYORÍA de las replays es él. La mayoría se evalúa POR POST
     // para que los recaps con replays de partidas ajenas no inventen alts.
+    // (Si aun así entra un falso, el candado global de participantes lo purga
+    // al final de la reconstrucción.)
     log({ text: "Analizando ganadores para detectar alts…", kind: "phase" });
     for (const post of userPosts) {
       const winners = new Map<string, { name: string; wins: number }>();
@@ -450,6 +457,8 @@ export async function scoutSmogon(
         for (const { left, right } of pairings) {
           participantIds.add(toId(left));
           participantIds.add(toId(right));
+          tournamentParticipants.add(toId(left));
+          tournamentParticipants.add(toId(right));
           if (altIds.has(toId(left)) && !altIds.has(toId(right)))
             opponents.set(toId(right), right);
           if (altIds.has(toId(right)) && !altIds.has(toId(left)))
@@ -469,7 +478,7 @@ export async function scoutSmogon(
       // En POOLS (round-robin) un mismo rival aparece en varias líneas del
       // pairing porque juega contra varios: ahí la inferencia de alts es
       // insegura (su victoria posteada puede ser contra otro) y se desactiva.
-      let currentOpps = new Map<string, { name: string; safe: boolean }>();
+      let currentOpps = new Map<string, { name: string; safe: boolean; viaAlt: string }>();
       for (const post of thread.posts) {
         const pairings = extractPairings(post.text, tierIds);
         if (pairings.some((p) => altIds.has(toId(p.left)) || altIds.has(toId(p.right)))) {
@@ -483,9 +492,9 @@ export async function scoutSmogon(
             const l = toId(left);
             const r = toId(right);
             if (altIds.has(l) && !altIds.has(r)) {
-              currentOpps.set(r, { name: right, safe: (appearances.get(r) ?? 0) <= 1 });
+              currentOpps.set(r, { name: right, safe: (appearances.get(r) ?? 0) <= 1, viaAlt: l });
             } else if (altIds.has(r) && !altIds.has(l)) {
-              currentOpps.set(l, { name: left, safe: (appearances.get(l) ?? 0) <= 1 });
+              currentOpps.set(l, { name: left, safe: (appearances.get(l) ?? 0) <= 1, viaAlt: r });
             }
           }
         }
@@ -508,12 +517,7 @@ export async function scoutSmogon(
 
           if (players.some((p) => altIds.has(toId(p)))) {
             // Una alt conocida juega esta replay: entra directo (won se calcula al final)
-            foundReplays.set(replay.id, {
-              replay,
-              source: "reconstruido",
-              posterIsWinner: false,
-              tournament: serie,
-            });
+            foundReplays.set(replay.id, { replay, source: "reconstruido", tournament: serie });
             log({ text: `Replay encontrada: ${replay.id}`, kind: "info" });
           } else if (winnerId && winnerId === toId(oppName) && players.length === 2) {
             const loser = players.find((p) => toId(p) !== winnerId)!;
@@ -536,12 +540,11 @@ export async function scoutSmogon(
           distinctLosers.size === 1 &&
           !participantIds.has(unknownLosses[0].loserId)
         ) {
-          addAlt(unknownLosses[0].loserName);
+          addAlt(unknownLosses[0].loserName, opp.viaAlt); // en cadena: si viaAlt cae, cae esta también
           for (const u of unknownLosses) {
             foundReplays.set(u.replay.id, {
               replay: u.replay,
               source: "reconstruido",
-              posterIsWinner: false,
               tournament: serie,
             });
             log({ text: `Derrota encontrada: ${u.replay.id}`, kind: "info" });
@@ -561,12 +564,7 @@ export async function scoutSmogon(
           if (!inRange(replay.uploadtime)) continue;
           const parsed = parseReplayLog(replay.log);
           if (Object.values(parsed.players).some((p) => altIds.has(toId(p)))) {
-            foundReplays.set(replay.id, {
-              replay,
-              source: "reconstruido",
-              posterIsWinner: false,
-              tournament: serie,
-            });
+            foundReplays.set(replay.id, { replay, source: "reconstruido", tournament: serie });
             log({ text: `Replay encontrada: ${replay.id}`, kind: "info" });
           }
         }
@@ -644,6 +642,30 @@ export async function scoutSmogon(
     log({ text: "Todo el período pedido ya estaba scouteado: usando el caché", kind: "phase" });
   }
 
+  // ---------- Candado global anti falsos positivos ----------
+  // Una "alt" inferida que figura en los pairings de algún torneo escaneado es
+  // en realidad OTRO usuario de Smogon (los pairings usan nombres de Smogon).
+  // Se purga junto con toda la cadena de inferencias que haya originado.
+  const purged = new Set<string>();
+  let purgeChanged = true;
+  while (purgeChanged) {
+    purgeChanged = false;
+    for (const id of inferredAlts) {
+      if (purged.has(id)) continue;
+      const origin = altOrigin.get(id);
+      const originPurged = origin != null && purged.has(origin);
+      if ((id !== smogonId && tournamentParticipants.has(id)) || originPurged) {
+        purged.add(id);
+        altIds.delete(id);
+        log({
+          text: `Alt descartada (es otro usuario del torneo): ${knownNames.get(id) ?? id}`,
+          kind: "info",
+        });
+        purgeChanged = true;
+      }
+    }
+  }
+
   // ---------- FASE 4: API pública de Showdown con cada alt ----------
   log({ text: "Barriendo la API pública de Showdown con sus alts…", kind: "phase" });
   for (const altId of altIds) {
@@ -666,12 +688,7 @@ export async function scoutSmogon(
       for (const item of wanted) {
         const replay = await cachedFetch(item.id);
         if (replay?.log) {
-          foundReplays.set(replay.id, {
-            replay,
-            source: "publica",
-            posterIsWinner: false,
-            tournament: "Públicas",
-          });
+          foundReplays.set(replay.id, { replay, source: "publica", tournament: "Públicas" });
           added++;
         }
       }
@@ -730,18 +747,15 @@ export async function scoutSmogon(
   // ---------- Armar resultados ----------
   const newResults: ScoutedTeam[] = [];
   const storedReplays: StoredReplayWire[] = [];
-  for (const { replay, source, posterIsWinner, tournament } of foundReplays.values()) {
+  for (const { replay, source, tournament } of foundReplays.values()) {
     const parsed = parseReplayLog(replay.log);
     storedReplays.push(
       toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId)
     );
-    // ¿De qué lado juega el scouteado? Primero por alt conocida, si no por el ganador
-    let slot = (["p1", "p2"] as const).find((s) => altIds.has(toId(parsed.players[s] ?? "")));
-    if (!slot && posterIsWinner && parsed.winner) {
-      slot = (["p1", "p2"] as const).find(
-        (s) => toId(parsed.players[s] ?? "") === toId(parsed.winner!)
-      );
-    }
+    // Solo entran replays donde juega una alt CONFIRMADA del scouteado
+    // (sin fallback al ganador: las replays ajenas compartidas en sus posts
+    // no deben atribuirse a nadie)
+    const slot = (["p1", "p2"] as const).find((s) => altIds.has(toId(parsed.players[s] ?? "")));
     if (!slot) continue;
     const oppSlot = slot === "p1" ? "p2" : "p1";
     const name = parsed.players[slot] ?? "?";
