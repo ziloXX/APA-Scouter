@@ -112,7 +112,7 @@ function seriesOf(title: string): string {
     /^(.*?)\s*(?:[-–—:]\s*)?(?:week|round|semifinal|quarterfinal|final|playoff|qualifier|tiebreak)\w*\b/i
   );
   if (m && m[1].trim().length >= 3) {
-    return m[1].trim().replace(/[\s\-–—:[(]+$/, "");
+    return m[1].trim().replace(/\s*[-–—:]\s*$/, "");
   }
   const idx = clean.lastIndexOf(" - ");
   return idx > 0 ? clean.slice(0, idx).trim() : clean;
@@ -149,6 +149,8 @@ function extractPairings(
 interface FoundReplay {
   replay: ReplayJson;
   source: ScoutedTeam["source"];
+  /** true si sabemos que el rival scouteado GANÓ esta replay (post propio de victoria) */
+  posterIsWinner: boolean;
   /** Serie/torneo del que salió ("Públicas" para la API de Showdown) */
   tournament: string;
 }
@@ -345,7 +347,7 @@ export async function scoutSmogon(
       if (signal.cancelled) return [];
       const replay = await cachedFetch(slug);
       if (replay?.log && !cachedIds.has(replay.id) && inRange(replay.uploadtime)) {
-        foundReplays.set(replay.id, { replay, source: "post", tournament });
+        foundReplays.set(replay.id, { replay, source: "post", posterIsWinner: true, tournament });
       }
     }
 
@@ -353,8 +355,6 @@ export async function scoutSmogon(
     // El usuario postea sus victorias ("won ggs" + Bo3): dentro de cada post,
     // quien ganó la MAYORÍA de las replays es él. La mayoría se evalúa POR POST
     // para que los recaps con replays de partidas ajenas no inventen alts.
-    // (Si aun así entra un falso, el candado global de participantes lo purga
-    // al final de la reconstrucción.)
     log({ text: "Analizando ganadores para detectar alts…", kind: "phase" });
     for (const post of userPosts) {
       const winners = new Map<string, { name: string; wins: number }>();
@@ -517,7 +517,12 @@ export async function scoutSmogon(
 
           if (players.some((p) => altIds.has(toId(p)))) {
             // Una alt conocida juega esta replay: entra directo (won se calcula al final)
-            foundReplays.set(replay.id, { replay, source: "reconstruido", tournament: serie });
+            foundReplays.set(replay.id, {
+              replay,
+              source: "reconstruido",
+              posterIsWinner: false,
+              tournament: serie,
+            });
             log({ text: `Replay encontrada: ${replay.id}`, kind: "info" });
           } else if (winnerId && winnerId === toId(oppName) && players.length === 2) {
             const loser = players.find((p) => toId(p) !== winnerId)!;
@@ -545,6 +550,7 @@ export async function scoutSmogon(
             foundReplays.set(u.replay.id, {
               replay: u.replay,
               source: "reconstruido",
+              posterIsWinner: false,
               tournament: serie,
             });
             log({ text: `Derrota encontrada: ${u.replay.id}`, kind: "info" });
@@ -564,7 +570,12 @@ export async function scoutSmogon(
           if (!inRange(replay.uploadtime)) continue;
           const parsed = parseReplayLog(replay.log);
           if (Object.values(parsed.players).some((p) => altIds.has(toId(p)))) {
-            foundReplays.set(replay.id, { replay, source: "reconstruido", tournament: serie });
+            foundReplays.set(replay.id, {
+              replay,
+              source: "reconstruido",
+              posterIsWinner: false,
+              tournament: serie,
+            });
             log({ text: `Replay encontrada: ${replay.id}`, kind: "info" });
           }
         }
@@ -688,7 +699,12 @@ export async function scoutSmogon(
       for (const item of wanted) {
         const replay = await cachedFetch(item.id);
         if (replay?.log) {
-          foundReplays.set(replay.id, { replay, source: "publica", tournament: "Públicas" });
+          foundReplays.set(replay.id, {
+            replay,
+            source: "publica",
+            posterIsWinner: false,
+            tournament: "Públicas",
+          });
           added++;
         }
       }
@@ -747,15 +763,19 @@ export async function scoutSmogon(
   // ---------- Armar resultados ----------
   const newResults: ScoutedTeam[] = [];
   const storedReplays: StoredReplayWire[] = [];
-  for (const { replay, source, tournament } of foundReplays.values()) {
+  for (const { replay, source, posterIsWinner, tournament } of foundReplays.values()) {
     const parsed = parseReplayLog(replay.log);
     storedReplays.push(
       toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId)
     );
-    // Solo entran replays donde juega una alt CONFIRMADA del scouteado
-    // (sin fallback al ganador: las replays ajenas compartidas en sus posts
-    // no deben atribuirse a nadie)
-    const slot = (["p1", "p2"] as const).find((s) => altIds.has(toId(parsed.players[s] ?? "")));
+    // ¿De qué lado juega el scouteado? Primero por alt conocida, si no por el ganador
+    // (salvo que el ganador haya sido purgado por ser otro usuario del torneo)
+    let slot = (["p1", "p2"] as const).find((s) => altIds.has(toId(parsed.players[s] ?? "")));
+    if (!slot && posterIsWinner && parsed.winner && !purged.has(toId(parsed.winner))) {
+      slot = (["p1", "p2"] as const).find(
+        (s) => toId(parsed.players[s] ?? "") === toId(parsed.winner!)
+      );
+    }
     if (!slot) continue;
     const oppSlot = slot === "p1" ? "p2" : "p1";
     const name = parsed.players[slot] ?? "?";
