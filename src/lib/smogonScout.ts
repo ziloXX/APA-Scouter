@@ -464,21 +464,34 @@ export async function scoutSmogon(
       }
 
       // 2) recorrido cronológico "cortado" por rondas: cada post de pairings que
-      // involucra al usuario define a su rival ACTUAL; solo los posts de ESE
-      // rival (hasta el próximo pairing) pueden aportar sus derrotas. Así, en
-      // threads con todas las rondas juntas, las victorias del rival contra
-      // otras personas (rondas anteriores/posteriores) no se confunden.
-      let currentOpp: { id: string; name: string } | null = null;
+      // involucra al usuario define a sus rivales ACTUALES; solo los posts de
+      // ESOS rivales (hasta el próximo pairing) pueden aportar sus derrotas.
+      // En POOLS (round-robin) un mismo rival aparece en varias líneas del
+      // pairing porque juega contra varios: ahí la inferencia de alts es
+      // insegura (su victoria posteada puede ser contra otro) y se desactiva.
+      let currentOpps = new Map<string, { name: string; safe: boolean }>();
       for (const post of thread.posts) {
-        for (const { left, right } of extractPairings(post.text, tierIds)) {
-          if (altIds.has(toId(left)) && !altIds.has(toId(right))) {
-            currentOpp = { id: toId(right), name: right };
-          } else if (altIds.has(toId(right)) && !altIds.has(toId(left))) {
-            currentOpp = { id: toId(left), name: left };
+        const pairings = extractPairings(post.text, tierIds);
+        if (pairings.some((p) => altIds.has(toId(p.left)) || altIds.has(toId(p.right)))) {
+          currentOpps = new Map();
+          const appearances = new Map<string, number>();
+          for (const { left, right } of pairings) {
+            appearances.set(toId(left), (appearances.get(toId(left)) ?? 0) + 1);
+            appearances.set(toId(right), (appearances.get(toId(right)) ?? 0) + 1);
+          }
+          for (const { left, right } of pairings) {
+            const l = toId(left);
+            const r = toId(right);
+            if (altIds.has(l) && !altIds.has(r)) {
+              currentOpps.set(r, { name: right, safe: (appearances.get(r) ?? 0) <= 1 });
+            } else if (altIds.has(r) && !altIds.has(l)) {
+              currentOpps.set(l, { name: left, safe: (appearances.get(l) ?? 0) <= 1 });
+            }
           }
         }
-        if (!currentOpp || toId(post.author) !== currentOpp.id) continue;
-        const oppName = currentOpp.name;
+        const opp = currentOpps.get(toId(post.author));
+        if (!opp) continue;
+        const oppName = opp.name;
 
         // Derrotas de jugadores desconocidos dentro de ESTE post
         const unknownLosses: Array<{ replay: ReplayJson; loserName: string; loserId: string }> =
@@ -508,14 +521,17 @@ export async function scoutSmogon(
           }
         }
 
-        // Inferencia de alt "desde el lado perdedor", con dos candados:
-        // (a) todas las derrotas desconocidas del post son del MISMO jugador
+        // Inferencia de alt "desde el lado perdedor", con tres candados:
+        // (a) el rival juega SOLO contra nuestro usuario en esta ronda (en pools
+        //     round-robin la inferencia se desactiva: opp.safe === false),
+        // (b) todas las derrotas desconocidas del post son del MISMO jugador
         //     (un Bo3 contra nuestro usuario; si hay varias víctimas es un recap
         //     de varias rondas y no se puede saber cuál es nuestro usuario), y
-        // (b) ese jugador NO figura en los pairings del torneo (si figura, es
+        // (c) ese jugador NO figura en los pairings del torneo (si figura, es
         //     otro participante con nombre propio, no una alt del scouteado).
         const distinctLosers = new Set(unknownLosses.map((u) => u.loserId));
         if (
+          opp.safe &&
           unknownLosses.length > 0 &&
           distinctLosers.size === 1 &&
           !participantIds.has(unknownLosses[0].loserId)
