@@ -106,17 +106,13 @@ export default function App() {
     setScreen("analysis");
   };
 
-  const smogonSummary = (p: SmogonScoutParams, teams: ScoutedTeam[]) => {
-    const alts = [...new Set(teams.map((t) => t.playerName))];
-    return [
-      { label: "Rival (Smogon)", value: p.smogonUser },
-      { label: "Tier", value: p.format },
-      ...(p.from || p.to
-        ? [{ label: "Fechas", value: `${p.from || "…"} → ${p.to || "hoy"}` }]
-        : []),
-      ...(alts.length > 0 ? [{ label: "Alts vistas", value: alts.join(", ") }] : []),
-    ];
-  };
+  const smogonSummary = (p: SmogonScoutParams, _teams: ScoutedTeam[]) => [
+    { label: "Rival (Smogon)", value: p.smogonUser },
+    { label: "Tier", value: p.format },
+    ...(p.from || p.to
+      ? [{ label: "Fechas", value: `${p.from || "…"} → ${p.to || "hoy"}` }]
+      : []),
+  ];
 
   const startSmogon = async (p: SmogonScoutParams) => {
     setScreen("scouting-smogon");

@@ -28,6 +28,9 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
   // --- Filtro de torneos (aplica a ambas vistas) ---
   const [hiddenTournaments, setHiddenTournaments] = useState<Set<string>>(new Set());
 
+  // --- Filtro de alts: desactivar una que se sospeche incorrecta ---
+  const [hiddenAlts, setHiddenAlts] = useState<Set<string>>(new Set());
+
   // --- Filtro de Pokémon (vista de equipos) ---
   const [pokeFilter, setPokeFilter] = useState<string[]>([]);
   const [filterInput, setFilterInput] = useState("");
@@ -59,11 +62,20 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
   }, [results]);
 
-  /** Resultados tras el filtro de torneos (base para equipos Y usage) */
+  /** Alts (nombres de jugador) presentes en los resultados, con su conteo */
+  const alts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of results) counts.set(r.playerName, (counts.get(r.playerName) ?? 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [results]);
+
+  /** Resultados tras los filtros de torneo y alt (base para todas las vistas) */
   const baseResults = useMemo(() => {
-    if (tournaments.length === 0 || hiddenTournaments.size === 0) return results;
-    return results.filter((r) => !hiddenTournaments.has(r.tournament ?? ""));
-  }, [results, tournaments, hiddenTournaments]);
+    let out = results;
+    if (hiddenTournaments.size > 0) out = out.filter((r) => !hiddenTournaments.has(r.tournament ?? ""));
+    if (hiddenAlts.size > 0) out = out.filter((r) => !hiddenAlts.has(r.playerName));
+    return out;
+  }, [results, hiddenTournaments, hiddenAlts]);
 
   /** Todas las especies vistas en los teams del rival, para autocompletar el filtro */
   const allSpecies = useMemo(
@@ -96,6 +108,14 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
     if (next.has(name)) next.delete(name);
     else next.add(name);
     setHiddenTournaments(next);
+    setPage(0);
+  };
+
+  const toggleAlt = (name: string) => {
+    const next = new Set(hiddenAlts);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    setHiddenAlts(next);
     setPage(0);
   };
 
@@ -218,6 +238,26 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
             </button>
           </div>
         </div>
+
+        {alts.length > 1 && (
+          <div className="sidebar-section">
+            <h4>Alts vistas</h4>
+            <p className="hint">Destildá una si sospechás que no es del rival.</p>
+            <div className="tournament-list">
+              {alts.map(([name, count]) => (
+                <label key={name} className="tournament-option">
+                  <input
+                    type="checkbox"
+                    checked={!hiddenAlts.has(name)}
+                    onChange={() => toggleAlt(name)}
+                  />
+                  <span className="tournament-name">{name}</span>
+                  <span className="tournament-count">{count}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
 
         {tournaments.length > 0 && (
           <div className="sidebar-section">
