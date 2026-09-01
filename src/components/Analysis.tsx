@@ -31,6 +31,9 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
   // --- Filtro de alts: desactivar una que se sospeche incorrecta ---
   const [hiddenAlts, setHiddenAlts] = useState<Set<string>>(new Set());
 
+  // --- Filtro por año: mostrar solo partidas desde este año en adelante ---
+  const [fromYear, setFromYear] = useState<number | null>(null);
+
   // --- Filtro de Pokémon (vista de equipos) ---
   const [pokeFilter, setPokeFilter] = useState<string[]>([]);
   const [filterInput, setFilterInput] = useState("");
@@ -69,13 +72,32 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
   }, [results]);
 
-  /** Resultados tras los filtros de torneo y alt (base para todas las vistas) */
+  /** Años presentes en los resultados (de la más vieja a la más nueva) */
+  const years = useMemo(() => {
+    const set = new Set<number>();
+    for (const r of results) {
+      if (r.uploadTime) set.add(new Date(r.uploadTime * 1000).getFullYear());
+    }
+    return [...set].sort((a, b) => a - b);
+  }, [results]);
+
+  const minYear = years[0] ?? 0;
+  const maxYear = years[years.length - 1] ?? 0;
+  const activeYear = fromYear ?? minYear;
+
+  /** Resultados tras los filtros de torneo, alt y año (base para todas las vistas) */
   const baseResults = useMemo(() => {
     let out = results;
     if (hiddenTournaments.size > 0) out = out.filter((r) => !hiddenTournaments.has(r.tournament ?? ""));
     if (hiddenAlts.size > 0) out = out.filter((r) => !hiddenAlts.has(r.playerName));
+    if (fromYear !== null && fromYear > minYear) {
+      // Las partidas sin fecha se conservan: no hay dato para descartarlas
+      out = out.filter(
+        (r) => !r.uploadTime || new Date(r.uploadTime * 1000).getFullYear() >= fromYear
+      );
+    }
     return out;
-  }, [results, hiddenTournaments, hiddenAlts]);
+  }, [results, hiddenTournaments, hiddenAlts, fromYear, minYear]);
 
   /** Todas las especies vistas en los teams del rival, para autocompletar el filtro */
   const allSpecies = useMemo(
@@ -214,6 +236,37 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
             <span>{results.length}</span>
           </div>
         </div>
+
+        {years.length > 1 && (
+          <div className="sidebar-section">
+            <h4>Desde el año</h4>
+            <div className="combo-slider">
+              <input
+                type="range"
+                min={minYear}
+                max={maxYear}
+                step={1}
+                value={activeYear}
+                onChange={(e) => {
+                  setFromYear(Number(e.target.value));
+                  setPage(0);
+                }}
+              />
+              <div className="combo-ticks">
+                {Array.from({ length: maxYear - minYear + 1 }, (_, i) => minYear + i).map((y) => (
+                  <span key={y} className={y === activeYear ? "active" : ""}>
+                    {String(y).slice(2)}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <p className="hint">
+              {activeYear === minYear
+                ? "Mostrando todas las partidas."
+                : `Solo partidas desde ${activeYear}.`}
+            </p>
+          </div>
+        )}
 
         <div className="sidebar-section">
           <h4>Visualización</h4>
