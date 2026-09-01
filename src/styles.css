@@ -423,6 +423,11 @@ button:disabled {
   }
 }
 
+.rescan-option {
+  font-size: 0.84rem;
+  color: var(--text-dim);
+}
+
 /* Fila de input de alts */
 .alt-input-row {
   display: flex;

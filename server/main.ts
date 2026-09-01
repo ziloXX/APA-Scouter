@@ -38,7 +38,9 @@ const noNext = () => {};
 
 // Límite por IP para las búsquedas en Smogon (el recurso escaso del pool de
 // cuentas): invisible para uso normal, frena bots/abusadores externos.
-const SEARCH_LIMIT = Number(process.env.SEARCH_LIMIT ?? 20); // búsquedas por ventana
+// Un solo scout de un jugador activo hace 10-15 búsquedas (una por serie de
+// torneo + menciones): el tope es anti-abuso, no debe frenar el uso normal.
+const SEARCH_LIMIT = Number(process.env.SEARCH_LIMIT ?? 150); // búsquedas por ventana
 const SEARCH_WINDOW_MS = 10 * 60 * 1000;
 const searchHits = new Map<string, number[]>();
 function searchAllowed(ip: string): boolean {

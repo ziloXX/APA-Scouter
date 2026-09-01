@@ -34,6 +34,8 @@ export interface SmogonScoutParams {
   /** Fechas YYYY-MM-DD (opcionales) */
   from: string;
   to: string;
+  /** Ignorar cobertura/equipos guardados y re-scoutear todo el rango */
+  fullRescan?: boolean;
 }
 
 export interface ScoutProgress {

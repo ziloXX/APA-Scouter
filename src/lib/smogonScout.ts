@@ -205,6 +205,8 @@ export async function scoutSmogon(
   for (const a of [smogonUser, ...params.alts]) knownNames.set(toId(a), a);
 
   const foundReplays = new Map<string, FoundReplay>(); // por id de replay
+  /** Alguna búsqueda/lectura falló: el scout quedó incompleto y NO debe marcar cobertura */
+  let scanIncomplete = false;
 
   const requestedRange: DateRange = {
     from: params.from || DEFAULT_FROM,
@@ -228,6 +230,7 @@ export async function scoutSmogon(
       scoutReplays: any[];
     }>("/scout-cache", { smogonId, format });
 
+    const cachedAltIds = new Set(cache.alts.map((a) => a.alt_id));
     for (const a of cache.alts) {
       altIds.add(a.alt_id);
       if (!knownNames.has(a.alt_id)) knownNames.set(a.alt_id, a.alt_name);
@@ -247,9 +250,31 @@ export async function scoutSmogon(
     if (cachedTeams.length > 0) {
       log({ text: `${cachedTeams.length} equipos recuperados del caché`, kind: "info" });
     }
+
+    // Alts nuevas aportadas a mano => la cobertura guardada ya no vale: con ellas
+    // la reconstrucción puede encontrar torneos/pairings que antes eran invisibles
+    const altsNuevas = params.alts.map(toId).filter((id) => id && !cachedAltIds.has(id));
+    if (altsNuevas.length > 0 && cache.coverage.length > 0) {
+      gaps = [requestedRange];
+      log({ text: "Alts nuevas: re-scouteando todo el período", kind: "info" });
+    } else if (cache.coverage.length > 0 && cache.scoutReplays.length === 0) {
+      // Cobertura guardada pero sin un solo equipo: el scout que la escribió
+      // falló a medias. No confiar en ella (si no, queda en 0 para siempre).
+      gaps = [requestedRange];
+      log({ text: "Caché vacío pero marcado como completo: re-scouteando", kind: "info" });
+    }
   } catch {
     dbAvailable = false;
     log({ text: "Base de datos no disponible: scouting completo sin caché", kind: "warn" });
+  }
+
+  // "Re-scoutear todo": ignora cobertura y equipos guardados (las alts sembradas
+  // se conservan) — para refrescar un scout que se sospecha incompleto
+  if (params.fullRescan) {
+    cachedTeams = [];
+    cachedIds.clear();
+    gaps = [requestedRange];
+    log({ text: "Re-scouting completo: ignorando lo guardado", kind: "info" });
   }
 
   // Si ya hay equipos cacheados, mostrarlos YA: el resto corre en segundo plano
@@ -298,6 +323,7 @@ export async function scoutSmogon(
             });
             out.push(...hits);
           } catch {
+            scanIncomplete = true;
             log({ text: "La búsqueda de menciones tuvo problemas", kind: "warn" });
           }
         }
@@ -418,6 +444,7 @@ export async function scoutSmogon(
       try {
         fresh = await api("/thread", { threadId, fromPage });
       } catch {
+        scanIncomplete = true; // thread no leído: el período no queda cubierto
         return;
       }
       const thread = { posts: [...cachedPosts, ...fresh.posts] };
@@ -610,6 +637,7 @@ export async function scoutSmogon(
           }
         }
       } catch {
+        scanIncomplete = true;
         log({ text: `No pude listar los threads de ${serie}`, kind: "warn" });
       }
 
@@ -818,7 +846,9 @@ export async function scoutSmogon(
           altName: knownNames.get(id) ?? id,
           source: "scout",
         })),
-        coverage: requestedRange,
+        // Solo se marca cobertura si el barrido fue completo y dio resultados:
+        // un scout cortado a medias no debe impedir que se reintente después
+        coverage: !scanIncomplete && results.length > 0 ? requestedRange : null,
       });
       log({ text: "Scout guardado en la base de datos", kind: "info" });
     } catch {

@@ -12,6 +12,7 @@ export function SmogonForm({ onScout }: Props) {
   const [format, setFormat] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [fullRescan, setFullRescan] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const addAlt = () => {
@@ -27,7 +28,7 @@ export function SmogonForm({ onScout }: Props) {
     if (!/^gen\d+[a-z0-9]+$/.test(fmt))
       return setError('La tier debe tener el formato "genXtier", ej: gen3lc.');
     setError(null);
-    onScout({ smogonUser: smogonUser.trim(), alts, format: fmt, from, to });
+    onScout({ smogonUser: smogonUser.trim(), alts, format: fmt, from, to, fullRescan });
   };
 
   return (
@@ -98,6 +99,17 @@ export function SmogonForm({ onScout }: Props) {
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
         </label>
       </div>
+
+      <label className="tournament-option rescan-option">
+        <input
+          type="checkbox"
+          checked={fullRescan}
+          onChange={(e) => setFullRescan(e.target.checked)}
+        />
+        <span className="tournament-name">
+          Re-scoutear todo (ignorar lo guardado de scouts anteriores)
+        </span>
+      </label>
 
       {error && <div className="error">{error}</div>}
 
