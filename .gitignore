@@ -4,3 +4,8 @@ dist-server
 *.local
 .env
 data/
+*.tsbuildinfo
+.test-build/
+.claude/settings.local.json
+.env.*
+!.env.example

@@ -64,6 +64,7 @@ export class SmogonClient {
   /** Cola interna: dos búsquedas de ESTA cuenta nunca chocan entre sí con el anti-flood */
   private searchQueue: Promise<unknown> = Promise.resolve();
   private pendingSearches = 0;
+  private responseUrls = new WeakMap<Response, string>();
 
   /** Cantidad de búsquedas esperando/en curso en esta cuenta (para que el pool elija la más libre) */
   get searchLoad(): number {
@@ -95,6 +96,10 @@ export class SmogonClient {
 
   /** fetch con cookies y seguimiento manual de redirects (para capturar set-cookie) */
   private async request(url: string, init: RequestInit = {}, hops = 0): Promise<Response> {
+    const target = new URL(url);
+    if (target.origin !== "https://www.smogon.com" || target.username || target.password) {
+      throw new Error("Smogon intentó redirigir a un destino no permitido");
+    }
     // La lógica trabaja siempre con URLs de smogon.com; el reemplazo por el
     // relay ocurre solo en el momento del fetch
     const fetchUrl = RELAY_URL
@@ -102,6 +107,7 @@ export class SmogonClient {
       : url;
     const res = await fetch(fetchUrl, {
       ...init,
+      signal: AbortSignal.timeout(30_000),
       redirect: "manual",
       headers: {
         // Headers de navegador real: Cloudflare desconfía de fetch pelado desde datacenters
@@ -118,6 +124,7 @@ export class SmogonClient {
         ...(init.headers ?? {}),
       },
     });
+    this.responseUrls.set(res, url); // Response.url points to the relay when one is configured.
     this.storeCookies(res);
     if (res.status >= 300 && res.status < 400 && hops < 5) {
       const loc = res.headers.get("location");
@@ -131,6 +138,10 @@ export class SmogonClient {
 
   private async getHtml(url: string): Promise<string> {
     const res = await this.request(url);
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(`Smogon respondió HTTP ${res.status}`);
+    }
     return res.text();
   }
 
@@ -212,6 +223,10 @@ export class SmogonClient {
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: body.toString(),
       });
+      if (!res.ok) {
+        await res.body?.cancel();
+        throw new Error(`Smogon respondió HTTP ${res.status}`);
+      }
       const html = await res.text();
 
       if (/must wait|debe esperar|wait at least/i.test(html)) {
@@ -227,7 +242,7 @@ export class SmogonClient {
       // cuenta para el anti-flood). Cortamos cuando una página viene vacía.
       // 20 páginas = 200 resultados, que es el techo del propio buscador de XenForo.
       const maxPages = opts.maxPages ?? 20;
-      const resultUrl = res.url;
+      const resultUrl = this.responseUrls.get(res)!;
       for (let p = 2; p <= maxPages && hits.length >= 10 * (p - 1); p++) {
         const pageHtml = await this.getHtml(
           `${resultUrl}${resultUrl.includes("?") ? "&" : "?"}page=${p}`

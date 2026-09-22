@@ -15,6 +15,7 @@ interface Props {
   summary: Array<{ label: string; value: string }>;
   /** true mientras se buscan novedades en segundo plano (scout cacheado) */
   refreshing?: boolean;
+  warning?: string;
   onNewScout: () => void;
 }
 
@@ -22,7 +23,7 @@ type ViewMode = "teams" | "usage" | "moves";
 
 const PAGE_SIZES = [5, 10, 20, 50];
 
-export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
+export function Analysis({ results, summary, refreshing, warning, onNewScout }: Props) {
   const [view, setView] = useState<ViewMode>("teams");
 
   // --- Filtro de torneos (aplica a ambas vistas) ---
@@ -224,6 +225,7 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
     <div className="analysis">
       <aside className="sidebar card">
         <h3>Análisis</h3>
+        {warning && <p className="error" role="status">{warning}</p>}
         <div className="summary">
           {summary.map(({ label, value }) => (
             <div key={label}>

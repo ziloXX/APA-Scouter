@@ -41,17 +41,20 @@ export default function App() {
   const cancelRef = useRef<{ cancelled: boolean }>({ cancelled: false });
   const [sharedError, setSharedError] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [accessChecked, setAccessChecked] = useState(false);
+  const [scoutError, setScoutError] = useState<string | null>(null);
   const [keyInput, setKeyInput] = useState("");
   /** true mientras el scout cacheado se actualiza en segundo plano */
   const [refreshing, setRefreshing] = useState(false);
 
   // En producción el server exige la clave de la comunidad: si falta, bloquear
   useEffect(() => {
-    fetch("/api/ping")
+    fetch("/api/access")
       .then((r) => {
         if (r.status === 401) setLocked(true);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setAccessChecked(true));
   }, []);
 
   const unlock = (e: React.FormEvent) => {
@@ -62,6 +65,7 @@ export default function App() {
 
   // Scout compartido: si la URL trae #/scout/<token>, cargarlo desde la base
   useEffect(() => {
+    if (!accessChecked || locked) return;
     const m = location.hash.match(/^#\/scout\/([A-Za-z0-9]+)/);
     if (!m) return;
     (async () => {
@@ -77,7 +81,7 @@ export default function App() {
         setSharedError(true);
       }
     })();
-  }, []);
+  }, [accessChecked, locked]);
 
   const newScout = () => {
     cancelRef.current.cancelled = true; // frenar cualquier refresco en segundo plano
@@ -88,12 +92,21 @@ export default function App() {
   };
 
   const startLiveTour = async (p: ScoutParams) => {
+    setScoutError(null);
     setScreen("scouting-livetour");
     setProgress({ checked: 0, total: Math.abs(p.end - p.start) + 1, found: 0 });
     cancelRef.current = { cancelled: false };
-
-    const teams = await scoutLiveTour(p, setProgress, cancelRef.current);
-    if (cancelRef.current.cancelled) return;
+    const run = cancelRef.current;
+    let teams: ScoutedTeam[];
+    try {
+      teams = await scoutLiveTour(p, (value) => { if (!run.cancelled) setProgress(value); }, run);
+    } catch (error) {
+      if (run.cancelled) return;
+      setScoutError(error instanceof Error ? error.message : "No se pudo completar el scout.");
+      setScreen("form");
+      return;
+    }
+    if (run.cancelled) return;
     setResults(teams);
     setSummary([
       { label: "Rival", value: p.usernames.join(", ") },
@@ -115,6 +128,7 @@ export default function App() {
   ];
 
   const startSmogon = async (p: SmogonScoutParams) => {
+    setScoutError(null);
     setScreen("scouting-smogon");
     setSmogonLog([]);
     setRefreshing(false);
@@ -124,7 +138,7 @@ export default function App() {
     try {
       const teams = await scoutSmogon(
         p,
-        (entry) => setSmogonLog((prev) => [...prev, entry]),
+        (entry) => { if (!run.cancelled) setSmogonLog((prev) => [...prev, entry]); },
         run,
         // Scout ya cacheado: mostrar el análisis AL INSTANTE y seguir
         // buscando novedades en segundo plano
@@ -155,6 +169,8 @@ export default function App() {
     cancelRef.current.cancelled = true;
     setScreen("form");
   };
+
+  if (!accessChecked) return <div className="app"><p>Comprobando acceso…</p></div>;
 
   if (locked) {
     return (
@@ -204,6 +220,7 @@ export default function App() {
           {sharedError && (
             <div className="error">El scout compartido no existe o fue eliminado.</div>
           )}
+          {scoutError && <div className="error" role="alert">{scoutError}</div>}
           <div className="mode-tabs">
             <button
               className={mode === "livetour" ? "active" : ""}
@@ -236,6 +253,9 @@ export default function App() {
           results={results}
           summary={summary}
           refreshing={refreshing}
+          warning={mode === "smogon" && smogonLog.some((entry) => entry.kind === "warn")
+            ? "Una parte de la búsqueda tuvo problemas. Estos resultados pueden estar incompletos; reintentá el scout."
+            : undefined}
           onNewScout={newScout}
         />
       )}

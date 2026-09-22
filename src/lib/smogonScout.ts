@@ -56,12 +56,13 @@ interface ReplayJson {
   uploadtime?: number;
 }
 
-async function fetchReplayBySlug(slug: string): Promise<ReplayJson | null> {
+async function fetchReplayBySlug(slug: string, onFailure: () => void): Promise<ReplayJson | null> {
   try {
     const res = await fetch(`/showdown-replays/${slug}.json`);
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error(`Showdown respondió HTTP ${res.status}`);
     return (await res.json()) as ReplayJson | null;
   } catch {
+    onFailure();
     return null;
   }
 }
@@ -207,6 +208,7 @@ export async function scoutSmogon(
   const foundReplays = new Map<string, FoundReplay>(); // por id de replay
   /** Alguna búsqueda/lectura falló: el scout quedó incompleto y NO debe marcar cobertura */
   let scanIncomplete = false;
+  const replayFailed = () => { scanIncomplete = true; };
 
   const requestedRange: DateRange = {
     from: params.from || DEFAULT_FROM,
@@ -284,7 +286,7 @@ export async function scoutSmogon(
 
   const replayCache = new Map<string, ReplayJson | null>();
   const cachedFetch = async (slug: string): Promise<ReplayJson | null> => {
-    if (!replayCache.has(slug)) replayCache.set(slug, await fetchReplayBySlug(slug));
+    if (!replayCache.has(slug)) replayCache.set(slug, await fetchReplayBySlug(slug, replayFailed));
     return replayCache.get(slug) ?? null;
   };
   /** Baja al caché todos los slugs en paralelo (tope 10), en vez de uno por vez */
@@ -295,7 +297,8 @@ export async function scoutSmogon(
       Array.from({ length: Math.min(10, pending.length) }, async () => {
         while (i < pending.length) {
           const slug = pending[i++];
-          replayCache.set(slug, await fetchReplayBySlug(slug));
+          if (signal.cancelled) return;
+          replayCache.set(slug, await fetchReplayBySlug(slug, replayFailed));
         }
       })
     );
@@ -352,6 +355,7 @@ export async function scoutSmogon(
         });
         userPosts.push({ hit, ...post });
       } catch {
+        scanIncomplete = true;
         log({ text: "No se pudo leer un post", kind: "warn" });
       }
     });
@@ -448,6 +452,9 @@ export async function scoutSmogon(
         return;
       }
       const thread = { posts: [...cachedPosts, ...fresh.posts] };
+      if (fresh.lastPage && fresh.lastPage > Math.max(fromPage, ...fresh.posts.map((p) => p.page))) {
+        scanIncomplete = true; // The server's page cap stopped before the end of this thread.
+      }
 
       if (dbAvailable && fresh.posts.length > 0) {
         dbApi("/thread-posts/add", {
@@ -713,6 +720,7 @@ export async function scoutSmogon(
       const res = await fetch(
         `/showdown-replays/search.json?user=${encodeURIComponent(altId)}&format=${encodeURIComponent(format)}`
       );
+      if (!res.ok) throw new Error(`Showdown respondió HTTP ${res.status}`);
       const list = (await res.json()) as Array<{ id: string; uploadtime: number }> | null;
       if (!list) continue;
       const wanted = list.filter(
@@ -739,6 +747,7 @@ export async function scoutSmogon(
       if (added > 0)
         log({ text: `${knownNames.get(altId) ?? altId}: ${added} replays públicas`, kind: "info" });
     } catch {
+      scanIncomplete = true;
       // API pública caída: seguimos con lo que hay
     }
   }
@@ -857,8 +866,8 @@ export async function scoutSmogon(
   }
 
   log({
-    text: `Listo: ${results.length} equipos, ${altIds.size} alts identificadas`,
-    kind: "phase",
+    text: `${scanIncomplete ? "Scout incompleto: reintentá para recuperar lo que faltó" : "Listo"}: ${results.length} equipos, ${altIds.size} alts identificadas`,
+    kind: scanIncomplete ? "warn" : "phase",
   });
   return results;
 }
