@@ -1,4 +1,5 @@
 import { parse, type HTMLElement } from "node-html-parser";
+import { replayLink } from "../src/lib/replayUrl";
 
 const BASE = "https://www.smogon.com/forums";
 
@@ -10,7 +11,7 @@ const RELAY_URL = (() => {
   return u;
 })();
 const RELAY_KEY = process.env.SMOGON_RELAY_KEY ?? "";
-const REPLAY_RE = /https?:\/\/replay\.pokemonshowdown\.com\/[A-Za-z0-9][A-Za-z0-9-]*/g;
+const REPLAY_RE = /https?:\/\/replay\.pokemonshowdown\.com\/[A-Za-z0-9][A-Za-z0-9-]*(?:\?[^\s<>"']*)?/g;
 
 export interface SearchHit {
   title: string;
@@ -38,13 +39,35 @@ export interface ThreadPost {
   page: number;
   text: string;
   replayLinks: string[];
+  mentions?: string[];
+  evidenceText?: string;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function extractReplayLinks(html: string): string[] {
-  const links = html.match(REPLAY_RE) ?? [];
-  return [...new Set(links.map((l) => l.replace(/[).,;!]+$/, "")))];
+  const root = parse(html);
+  const links = [
+    ...root.querySelectorAll("a[href]").map((a) => a.getAttribute("href") ?? ""),
+    ...(root.structuredText.match(REPLAY_RE) ?? []),
+  ];
+  const bySlug = new Map<string, string>();
+  for (const raw of links) {
+    const link = replayLink(raw.replace(/[).,;!]+$/, ""));
+    if (link && link.url.length > (bySlug.get(link.slug)?.length ?? 0)) bySlug.set(link.slug, link.url);
+  }
+  return [...bySlug.values()];
+}
+
+/** Retain result bolding and link boundaries without exposing arbitrary forum HTML. */
+function evidenceText(html: string): string {
+  const root = parse(html);
+  for (const a of root.querySelectorAll("a[href]")) {
+    const link = replayLink(a.getAttribute("href") ?? "");
+    if (link) a.set_content(link.url);
+  }
+  for (const b of root.querySelectorAll("b, strong")) b.set_content(`**${b.innerHTML}**`);
+  return root.structuredText;
 }
 
 function idsFromHref(href: string): { threadId: number | null; postId: number | null } {
@@ -60,6 +83,7 @@ function idsFromHref(href: string): { threadId: number | null; postId: number | 
 export class SmogonClient {
   private cookies = new Map<string, string>();
   private loggedIn = false;
+  private loginPromise?: Promise<void>;
   private lastSearchAt = 0;
   /** Cola interna: dos búsquedas de ESTA cuenta nunca chocan entre sí con el anti-flood */
   private searchQueue: Promise<unknown> = Promise.resolve();
@@ -163,6 +187,10 @@ export class SmogonClient {
 
   async ensureLogin(): Promise<void> {
     if (this.loggedIn) return;
+    return this.loginPromise ??= this.login().finally(() => { this.loginPromise = undefined; });
+  }
+
+  private async login(): Promise<void> {
     const loginPage = await this.getHtml(`${BASE}/login/`);
     const token = this.extractToken(loginPage);
     const body = new URLSearchParams({
@@ -317,7 +345,8 @@ export class SmogonClient {
     const posts: ThreadPost[] = [];
     let lastPage = Math.max(1, fromPage);
 
-    for (let page = Math.max(1, fromPage); page <= Math.min(maxPages, lastPage); page++) {
+    const firstPage = Math.max(1, fromPage);
+    for (let page = firstPage; page < firstPage + maxPages && page <= lastPage; page++) {
       const html = await this.getHtml(`${BASE}/threads/${threadId}/page-${page}`);
       const root = parse(html);
       if (!title) {
@@ -334,15 +363,20 @@ export class SmogonClient {
       }
 
       const articles = root.querySelectorAll("article.message--post");
-      if (articles.length === 0 && page > 1) break;
+      if (articles.length === 0) {
+        throw new Error(`Smogon devolvió una página vacía del thread ${threadId}: ${page}`);
+      }
       for (const a of articles) {
         const wrapper = a.querySelector(".bbWrapper");
-        if (wrapper) for (const s of wrapper.querySelectorAll("script, style")) s.remove();
+        if (wrapper) for (const s of wrapper.querySelectorAll("script, style, blockquote, .bbCodeBlock--quote")) s.remove();
         posts.push({
           author: a.getAttribute("data-author") ?? "",
           postId: Number(a.getAttribute("data-content")?.replace("post-", "")) || null,
           page,
           text: wrapper?.structuredText ?? "",
+          evidenceText: evidenceText(wrapper?.innerHTML ?? ""),
+          mentions: wrapper?.querySelectorAll('a.username[data-user-id]')
+            .map((a) => a.text.trim().replace(/^@/, "")) ?? [],
           replayLinks: extractReplayLinks(wrapper?.innerHTML ?? ""),
         });
       }

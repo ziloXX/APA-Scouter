@@ -127,7 +127,11 @@ export async function openDb() {
         replays.map((r) => ({
           sql: `INSERT INTO replays (id, format, uploadtime, p1_name, p2_name, p1_id, p2_id, winner_id, data)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET data = excluded.data, winner_id = excluded.winner_id`,
+                ON CONFLICT(id) DO UPDATE SET data = CASE
+                  WHEN coalesce(length(json_extract(replays.data, '$.replayUrl')), 0) > coalesce(length(json_extract(excluded.data, '$.replayUrl')), 0)
+                  THEN json_set(json_patch(replays.data, excluded.data), '$.replayUrl', json_extract(replays.data, '$.replayUrl'))
+                  ELSE json_patch(replays.data, excluded.data) END,
+                winner_id = excluded.winner_id`,
           args: [r.id, r.format, r.uploadtime, r.p1Name, r.p2Name, r.p1Id, r.p2Id, r.winnerId, r.data],
         })),
         "write"
@@ -154,6 +158,17 @@ export async function openDb() {
     },
 
     getAlts: (smogonId: string) => all(`SELECT * FROM alts WHERE smogon_id = ?`, [smogonId]),
+
+    /** Discard derived legacy identities once, preserving raw replays and manual aliases. */
+    async invalidateLegacyScout(smogonId: string, replaceDerived = false) {
+      const sources = replaceDerived ? "'scout', 'pairing-v1', 'pairing-v2', 'pairing-v3'" : "'scout', 'pairing-v1', 'pairing-v2'";
+      const legacy = `EXISTS (SELECT 1 FROM alts WHERE smogon_id = ? AND source IN (${sources}))`;
+      await db.batch([
+        { sql: `DELETE FROM scout_replays WHERE smogon_id = ? AND ${legacy}`, args: [smogonId, smogonId] },
+        { sql: `DELETE FROM smogon_coverage WHERE smogon_id = ? AND ${legacy}`, args: [smogonId, smogonId] },
+        { sql: `DELETE FROM alts WHERE smogon_id = ? AND source IN (${sources})`, args: [smogonId] },
+      ], "write");
+    },
 
     async addAlts(alts: StoredAlt[]) {
       if (alts.length === 0) return;

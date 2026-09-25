@@ -79,7 +79,8 @@ export function toStoredReplay(
   players: Record<string, string>,
   teams: Record<string, PokemonSet[]>,
   winner: string | undefined,
-  toId: (s: string) => string
+  toId: (s: string) => string,
+  metadata: { replayUrl?: string; leads?: Record<string, string[]> } = {}
 ): StoredReplayWire {
   return {
     id: replayId,
@@ -90,19 +91,19 @@ export function toStoredReplay(
     p1Id: toId(players.p1 ?? ""),
     p2Id: toId(players.p2 ?? ""),
     winnerId: winner ? toId(winner) : null,
-    data: JSON.stringify({ teams }),
+    data: JSON.stringify({ teams, ...metadata }),
   };
 }
 
 /** Reconstruye un ScoutedTeam desde una fila de scout_replays+replays de la DB */
 export function storedToScoutedTeam(row: any, format: string): ScoutedTeam | null {
   try {
-    const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]> };
+    const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]>; replayUrl?: string; leads?: Record<string, string[]> };
     const playerName = row.player_name as string;
     const isP1 = row.p1_name === playerName;
     return {
       replayId: row.replay_id ?? row.id,
-      replayUrl: `https://replay.pokemonshowdown.com/${row.replay_id ?? row.id}`,
+      replayUrl: data.replayUrl ?? `https://replay.pokemonshowdown.com/${row.replay_id ?? row.id}`,
       format,
       playerName,
       opponentName: isP1 ? row.p2_name : row.p1_name,
@@ -111,6 +112,7 @@ export function storedToScoutedTeam(row: any, format: string): ScoutedTeam | nul
       source: row.source,
       tournament: row.tournament ?? undefined,
       team: (isP1 ? data.teams.p1 : data.teams.p2) ?? [],
+      leads: data.leads?.[isP1 ? "p1" : "p2"],
     };
   } catch {
     return null;

@@ -65,6 +65,7 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
           return json(res, 200, { alts, coverage, scoutReplays });
         }
         case "/smogon-save": {
+          if (body.identityPolicy === "pairing-v3") await d.invalidateLegacyScout(body.smogonId, body.replaceDerived === true);
           await d.upsertReplays(body.replays ?? []);
           await d.addScoutReplays(body.scoutReplays ?? []);
           await d.addAlts(body.alts ?? []);

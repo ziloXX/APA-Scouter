@@ -25,6 +25,35 @@ export interface MoveUsageRow {
   moves: MoveUsage[];
 }
 
+export function computeLeadUsage(teams: ScoutedTeam[]): UsageRow[] {
+  return computeUsage(teams.filter((t) => t.leads?.length).map((t) => ({
+    ...t, team: t.leads!.map((species) => ({ species, moves: [] })),
+  })), 1);
+}
+
+export interface ItemUsageRow {
+  species: string;
+  use: number;
+  unrevealed: number;
+  items: Array<{ item: string; count: number; pct: number }>;
+}
+
+export function computeItemUsage(teams: ScoutedTeam[]): ItemUsageRow[] {
+  const map = new Map<string, { use: number; unrevealed: number; items: Map<string, number> }>();
+  for (const game of teams) for (const mon of game.team) {
+    if (!map.has(mon.species)) map.set(mon.species, { use: 0, unrevealed: 0, items: new Map() });
+    const entry = map.get(mon.species)!;
+    entry.use++;
+    if (mon.item) entry.items.set(mon.item, (entry.items.get(mon.item) ?? 0) + 1);
+    else entry.unrevealed++;
+  }
+  return [...map].map(([species, entry]) => ({
+    species, use: entry.use, unrevealed: entry.unrevealed,
+    items: [...entry.items].map(([item, count]) => ({ item, count, pct: count / entry.use * 100 }))
+      .sort((a, b) => b.count - a.count || a.item.localeCompare(b.item)),
+  })).sort((a, b) => b.use - a.use || a.species.localeCompare(b.species));
+}
+
 /**
  * Usage de movimientos por Pokémon: cuántas veces usó cada Pokémon y, dentro de
  * cada uno, qué movimientos reveló más seguido. Ordenado por uso descendente.

@@ -1,4 +1,5 @@
 import { HttpError, positiveInteger, requireText } from "./http";
+import { replayLink } from "../src/lib/replayUrl";
 
 const bad = (field: string): never => { throw new HttpError(400, `${field} inválido`); };
 function record(value: unknown): asserts value is Record<string, any> {
@@ -29,6 +30,13 @@ function pokemonTeam(value: unknown) {
     }
   }
 }
+function leads(value: unknown) {
+  if (!Array.isArray(value) || value.length > 3) bad("leads");
+  (value as unknown[]).forEach((name) => requireText(name, "lead"));
+}
+function replayUrl(value: unknown) {
+  if (typeof value !== "string" || replayLink(value)?.url !== value) bad("replayUrl");
+}
 function replay(row: unknown) {
   record(row);
   textFields(row, ["id", "format", "p1Name", "p2Name"]);
@@ -42,6 +50,8 @@ function replay(row: unknown) {
   try { data = JSON.parse(row.data); } catch { bad("data"); }
   record(data); record(data.teams);
   pokemonTeam(data.teams.p1); pokemonTeam(data.teams.p2);
+  if (data.replayUrl !== undefined) replayUrl(data.replayUrl);
+  if (data.leads !== undefined) { record(data.leads); leads(data.leads.p1); leads(data.leads.p2); }
 }
 
 /** Validate the whole payload before any write; this does not authenticate its provenance. */
@@ -89,7 +99,8 @@ export function validateDbBody(path: string, body: Record<string, any>) {
     rows(body, "summary", (row) => { record(row); textFields(row, ["label"]); if (typeof row.value !== "string") bad("value"); });
     rows(body, "results", (row) => {
       record(row); textFields(row, ["replayId", "format", "playerName", "opponentName"]);
-      if (typeof row.replayUrl !== "string" || !/^https:\/\/replay\.pokemonshowdown\.com\/[A-Za-z0-9-]+$/.test(row.replayUrl)) bad("replayUrl");
+      replayUrl(row.replayUrl);
+      if (row.leads !== undefined) leads(row.leads);
       pokemonTeam(row.team);
       if (row.won !== undefined && typeof row.won !== "boolean") bad("won");
       if (row.uploadTime !== undefined && (typeof row.uploadTime !== "number" || !Number.isFinite(row.uploadTime))) bad("uploadTime");

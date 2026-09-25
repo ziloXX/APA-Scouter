@@ -51,7 +51,9 @@ export async function scoutLiveTour(
     uploadtime: number | undefined,
     players: Record<string, string>,
     teams: Record<string, PokemonSet[]>,
-    winner: string | undefined
+    winner: string | undefined,
+    leads?: Record<string, string[]>,
+    replayUrl?: string
   ) => {
     for (const slot of ["p1", "p2"] as const) {
       const name = players[slot];
@@ -59,13 +61,14 @@ export async function scoutLiveTour(
         const oppSlot = slot === "p1" ? "p2" : "p1";
         results.push({
           replayId,
-          replayUrl: `https://replay.pokemonshowdown.com/${replayId}`,
+          replayUrl: replayUrl ?? `https://replay.pokemonshowdown.com/${replayId}`,
           format,
           playerName: name,
           opponentName: players[oppSlot] ?? "?",
           uploadTime: uploadtime,
           won: winner === undefined ? undefined : toId(winner) === toId(name),
           team: teams[slot] ?? [],
+          leads: leads?.[slot],
         });
       }
     }
@@ -92,13 +95,15 @@ export async function scoutLiveTour(
       const { replays } = await dbApi<{ replays: any[] }>("/replays-by-ids", { ids });
       for (const row of replays) {
         try {
-          const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]> };
+          const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]>; leads?: Record<string, string[]>; replayUrl?: string };
           addResultFromParsed(
             row.id,
             row.uploadtime ?? undefined,
             { p1: row.p1_name, p2: row.p2_name },
             data.teams,
-            row.winner_id ?? undefined
+            row.winner_id ?? undefined,
+            data.leads,
+            data.replayUrl
           );
         } catch {
           // fila corrupta: la ignoramos
@@ -137,12 +142,12 @@ export async function scoutLiveTour(
       if (replay?.log) {
         const parsed = parseReplayLog(replay.log);
         storedNew.push(
-          toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId)
+          toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId, { leads: parsed.leads })
         );
         if (replay.uploadtime && replay.uploadtime > maxUploadtime) {
           maxUploadtime = replay.uploadtime;
         }
-        addResultFromParsed(replay.id, replay.uploadtime, parsed.players, parsed.teams, parsed.winner);
+        addResultFromParsed(replay.id, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, parsed.leads);
       }
       onProgress({ checked, total: numbers.length, found: results.length });
     }
