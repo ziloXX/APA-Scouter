@@ -24,6 +24,8 @@ export interface ScoutedTeam {
   /** Torneo/serie de la que salió la replay, ej: "LCPL XV" ("Públicas" para la API) */
   tournament?: string;
   team: PokemonSet[];
+  /** Opening Pokémon revealed by the battle log, never inferred from preview order. */
+  leads?: string[];
 }
 
 export interface SmogonScoutParams {

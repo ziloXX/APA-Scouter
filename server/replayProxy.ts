@@ -1,24 +1,39 @@
 import type { Connect } from "vite";
 import type { ServerResponse } from "node:http";
+import { json } from "./http";
 
 /**
  * Mini-proxy hacia replay.pokemonshowdown.com. El navegador consulta
  * /showdown-replays/<id>.json (mismo origen) y este handler hace el fetch real
- * desde Node. Las replays inexistentes devuelven 200 con "null" en vez de un
- * 404 sin CORS, así la consola del navegador queda limpia.
+ * desde Node. Solo un 404 se transforma en null; una caída del proveedor es
+ * un 502 para que el cliente no marque como completo un scout fallido.
  * También sirve para la API pública: /showdown-replays/search.json?user=X&format=Y
  */
 export const replayProxy: Connect.NextHandleFunction = async (req, res: ServerResponse) => {
+  res.setHeader("cache-control", "no-store");
+  if (req.method !== "GET") {
+    res.setHeader("allow", "GET");
+    return json(res, 405, { error: "Usá GET para consultar replays" });
+  }
+  const path = req.url ?? "";
+  if (!/^\/[A-Za-z0-9][A-Za-z0-9-]*\.json(?:\?[^#\r\n]*)?$/.test(path)) {
+    return json(res, 400, { error: "Ruta de replay inválida" });
+  }
   try {
-    const upstream = await fetch(`https://replay.pokemonshowdown.com${req.url}`);
-    res.statusCode = 200;
-    res.setHeader("content-type", "application/json");
-    res.setHeader("cache-control", "public, max-age=3600");
-    res.end(upstream.ok ? await upstream.text() : "null");
+    const upstream = await fetch(`https://replay.pokemonshowdown.com${path}`, {
+      signal: AbortSignal.timeout(20_000), redirect: "error",
+    });
+    if (upstream.status === 404) {
+      await upstream.body?.cancel();
+      return json(res, 200, null);
+    }
+    if (!upstream.ok) {
+      await upstream.body?.cancel();
+      return json(res, 502, { error: "Showdown no está disponible. Reintentá el scout." });
+    }
+    return json(res, 200, await upstream.json());
   } catch {
-    res.statusCode = 200;
-    res.setHeader("content-type", "application/json");
-    res.end("null");
+    return json(res, 502, { error: "No se pudo consultar Showdown. Reintentá el scout." });
   }
 };
 

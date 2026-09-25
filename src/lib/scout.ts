@@ -21,15 +21,9 @@ interface NumberRange {
 }
 
 async function fetchReplay(replayId: string): Promise<ReplayJson | null> {
-  try {
-    // Vía el proxy local (vite.config.ts): mismo origen, sin errores CORS en consola.
-    // Devuelve null (con status 200) cuando la replay no existe en esta tier.
-    const res = await fetch(`/showdown-replays/${replayId}.json`);
-    if (!res.ok) return null;
-    return (await res.json()) as ReplayJson | null;
-  } catch {
-    return null; // error de red: lo ignoramos y seguimos
-  }
+  const res = await fetch(`/showdown-replays/${replayId}.json`);
+  if (!res.ok) throw new Error("No se pudo consultar Showdown. Reintentá el scout.");
+  return (await res.json()) as ReplayJson | null;
 }
 
 /**
@@ -57,7 +51,9 @@ export async function scoutLiveTour(
     uploadtime: number | undefined,
     players: Record<string, string>,
     teams: Record<string, PokemonSet[]>,
-    winner: string | undefined
+    winner: string | undefined,
+    leads?: Record<string, string[]>,
+    replayUrl?: string
   ) => {
     for (const slot of ["p1", "p2"] as const) {
       const name = players[slot];
@@ -65,13 +61,14 @@ export async function scoutLiveTour(
         const oppSlot = slot === "p1" ? "p2" : "p1";
         results.push({
           replayId,
-          replayUrl: `https://replay.pokemonshowdown.com/${replayId}`,
+          replayUrl: replayUrl ?? `https://replay.pokemonshowdown.com/${replayId}`,
           format,
           playerName: name,
           opponentName: players[oppSlot] ?? "?",
           uploadTime: uploadtime,
           won: winner === undefined ? undefined : toId(winner) === toId(name),
           team: teams[slot] ?? [],
+          leads: leads?.[slot],
         });
       }
     }
@@ -89,6 +86,7 @@ export async function scoutLiveTour(
   const isCovered = (n: number) => coverage.some((r) => n >= r.start && n <= r.end);
   const cachedNums = numbers.filter(isCovered);
   const toFetch = numbers.filter((n) => !isCovered(n));
+  let cachedReadSucceeded = false;
 
   // ---------- Números cubiertos: se resuelven desde la DB, sin tocar Showdown ----------
   if (cachedNums.length > 0) {
@@ -97,22 +95,26 @@ export async function scoutLiveTour(
       const { replays } = await dbApi<{ replays: any[] }>("/replays-by-ids", { ids });
       for (const row of replays) {
         try {
-          const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]> };
+          const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]>; leads?: Record<string, string[]>; replayUrl?: string };
           addResultFromParsed(
             row.id,
             row.uploadtime ?? undefined,
             { p1: row.p1_name, p2: row.p2_name },
             data.teams,
-            row.winner_id ?? undefined
+            row.winner_id ?? undefined,
+            data.leads,
+            data.replayUrl
           );
         } catch {
           // fila corrupta: la ignoramos
         }
       }
+      cachedReadSucceeded = true;
     } catch {
-      // si la lectura falla, esos números simplemente no aportan resultados
+      // Retry the covered range at Showdown if the database cannot be read.
+      toFetch.push(...cachedNums);
     }
-    checked += cachedNums.length;
+    if (cachedReadSucceeded) checked += cachedNums.length;
     onProgress({ checked, total: numbers.length, found: results.length });
   }
 
@@ -120,24 +122,32 @@ export async function scoutLiveTour(
   const storedNew: StoredReplayWire[] = [];
   let maxUploadtime = 0;
   let index = 0;
+  let failed = 0;
 
   const worker = async () => {
     while (index < toFetch.length) {
       if (signal?.cancelled) return;
       const n = toFetch[index++];
       const replayId = `smogtours-${format}-${n}`;
-      const replay = await fetchReplay(replayId);
+      let replay: ReplayJson | null;
+      try { replay = await fetchReplay(replayId); }
+      catch {
+        failed++;
+        checked++;
+        onProgress({ checked, total: numbers.length, found: results.length });
+        continue;
+      }
       checked++;
 
       if (replay?.log) {
         const parsed = parseReplayLog(replay.log);
         storedNew.push(
-          toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId)
+          toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId, { leads: parsed.leads })
         );
         if (replay.uploadtime && replay.uploadtime > maxUploadtime) {
           maxUploadtime = replay.uploadtime;
         }
-        addResultFromParsed(replay.id, replay.uploadtime, parsed.players, parsed.teams, parsed.winner);
+        addResultFromParsed(replay.id, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, parsed.leads);
       }
       onProgress({ checked, total: numbers.length, found: results.length });
     }
@@ -157,11 +167,15 @@ export async function scoutLiveTour(
       await dbApi("/livetour-save", {
         format,
         replays: storedNew,
-        coverage: isFresh ? null : { start: Math.min(...toFetch), end: Math.max(...toFetch) },
+        coverage: isFresh || failed > 0 ? null : { start: Math.min(...toFetch), end: Math.max(...toFetch) },
       });
     } catch {
       // sin DB no hay caché, pero el scout sigue siendo válido
     }
+  }
+
+  if (failed > 0 && !signal?.cancelled) {
+    throw new Error(`No se pudieron consultar ${failed} replays. Reintentá el scout; el rango no quedó marcado como completo.`);
   }
 
   // Orden cronológico (por número de replay)

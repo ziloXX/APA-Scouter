@@ -56,6 +56,8 @@ function searchAllowed(ip: string): boolean {
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   const url = req.url ?? "/";
   const path = url.split("?")[0];
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("referrer-policy", "same-origin");
 
   // Ping siempre abierto (lo usa el pinger que mantiene el server despierto)
   if (path === "/api/ping") {
@@ -69,6 +71,13 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.statusCode = 401;
     res.setHeader("content-type", "application/json");
     return res.end(JSON.stringify({ error: "Clave de acceso inválida" }));
+  }
+
+  // Unlike the public health check, this endpoint verifies community access.
+  if (path === "/api/access") {
+    res.setHeader("content-type", "application/json");
+    res.setHeader("cache-control", "no-store");
+    return res.end('{"ok":true}');
   }
 
   if (path === "/api/smogon/search-posts") {
@@ -94,6 +103,11 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   if (path.startsWith("/showdown-replays/")) return mount("/showdown-replays", replayProxy);
   if (path.startsWith("/api/smogon/")) return mount("/api/smogon", smogonApi);
   if (path.startsWith("/api/db/")) return mount("/api/db", dbApi);
+  if (isApi) {
+    res.statusCode = 404;
+    res.setHeader("content-type", "application/json");
+    return res.end(JSON.stringify({ error: "Endpoint desconocido" }));
+  }
 
   // Estáticos del build + fallback SPA (los links #/scout/... resuelven a index)
   let file = resolve(join(DIST, path === "/" ? "index.html" : path));
@@ -120,8 +134,10 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 });
 
 server.listen(PORT, () => {
+  const address = server.address();
+  const actualPort = typeof address === "object" && address ? address.port : PORT;
   console.log(
-    `APA Scouter corriendo en http://localhost:${PORT}` +
+    `APA Scouter corriendo en http://localhost:${actualPort}` +
       (ACCESS_KEY ? " (protegido con clave)" : " (SIN clave de acceso)")
   );
 });

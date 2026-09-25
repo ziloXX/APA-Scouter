@@ -25,6 +25,7 @@ export function SmogonForm({ onScout }: Props) {
     e.preventDefault();
     const fmt = format.trim().toLowerCase();
     if (!smogonUser.trim()) return setError("Ingresá el nombre de usuario en Smogon.");
+    if (from && to && from > to) return setError("La fecha desde no puede ser posterior a hasta.");
     if (!/^gen\d+[a-z0-9]+$/.test(fmt))
       return setError('La tier debe tener el formato "genXtier", ej: gen3lc.');
     setError(null);

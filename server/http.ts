@@ -1,0 +1,59 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+export class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export function json(res: ServerResponse, status: number, payload: unknown) {
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("cache-control", "no-store");
+  res.end(JSON.stringify(payload));
+}
+
+/** Limit bytes before decoding; never buffer an unbounded request in memory. */
+export async function readJson(req: IncomingMessage, limit = 8 * 1024 * 1024): Promise<Record<string, any>> {
+  if (req.method !== "POST") throw new HttpError(405, "Usá POST para este endpoint");
+  if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+    throw new HttpError(415, "Se requiere application/json");
+  }
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    let failed = false;
+    const fail = (error: Error) => {
+      if (failed) return;
+      failed = true;
+      chunks.length = 0;
+      reject(error);
+    };
+    req.on("data", (chunk: Buffer) => {
+      if (failed) return; // Drain the request without retaining the excess bytes.
+      size += chunk.length;
+      if (size > limit) return fail(new HttpError(413, "Solicitud demasiado grande"));
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (failed) return;
+      try {
+        const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+        resolve(value as Record<string, unknown>);
+      } catch { fail(new HttpError(400, "Se requiere un objeto JSON válido")); }
+    });
+    req.on("error", fail);
+    req.on("aborted", () => fail(new HttpError(400, "Solicitud interrumpida")));
+  });
+}
+
+export function positiveInteger(value: unknown, name: string, max = Number.MAX_SAFE_INTEGER): asserts value is number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > max) {
+    throw new HttpError(400, `${name} debe ser un entero entre 1 y ${max}`);
+  }
+}
+
+export function requireText(value: unknown, name: string, max = 256): asserts value is string {
+  if (typeof value !== "string" || !value.trim() || value.length > max) {
+    throw new HttpError(400, `${name} inválido`);
+  }
+}

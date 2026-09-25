@@ -4,7 +4,8 @@ import type { ScoutedTeam } from "../types";
 import { TeamRow } from "./TeamRow";
 import { UsageTable } from "./UsageTable";
 import { MoveUsageCards } from "./MoveUsageCards";
-import { computeUsage, computeMoveUsage } from "../lib/usage";
+import { ItemUsageCards } from "./ItemUsageCards";
+import { computeUsage, computeMoveUsage, computeLeadUsage, computeItemUsage } from "../lib/usage";
 import { groupTeams, type TeamGroup } from "../lib/groupTeams";
 import { toId } from "../lib/normalize";
 import { dbApi } from "../lib/scoutCache";
@@ -15,14 +16,15 @@ interface Props {
   summary: Array<{ label: string; value: string }>;
   /** true mientras se buscan novedades en segundo plano (scout cacheado) */
   refreshing?: boolean;
+  warning?: string;
   onNewScout: () => void;
 }
 
-type ViewMode = "teams" | "usage" | "moves";
+type ViewMode = "teams" | "usage" | "moves" | "leads" | "items";
 
 const PAGE_SIZES = [5, 10, 20, 50];
 
-export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
+export function Analysis({ results, summary, refreshing, warning, onNewScout }: Props) {
   const [view, setView] = useState<ViewMode>("teams");
 
   // --- Filtro de torneos (aplica a ambas vistas) ---
@@ -124,6 +126,9 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
     () => (view === "moves" ? computeMoveUsage(baseResults) : []),
     [view, baseResults]
   );
+  const leadRows = useMemo(() => view === "leads" ? computeLeadUsage(baseResults) : [], [view, baseResults]);
+  const itemRows = useMemo(() => view === "items" ? computeItemUsage(baseResults) : [], [view, baseResults]);
+  const leadGames = baseResults.filter((r) => r.leads?.length).length;
 
   const toggleTournament = (name: string) => {
     const next = new Set(hiddenTournaments);
@@ -224,6 +229,7 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
     <div className="analysis">
       <aside className="sidebar card">
         <h3>Análisis</h3>
+        {warning && <p className="error" role="status">{warning}</p>}
         <div className="summary">
           {summary.map(({ label, value }) => (
             <div key={label}>
@@ -270,7 +276,7 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
 
         <div className="sidebar-section">
           <h4>Visualización</h4>
-          <div className="segmented">
+          <div className="segmented view-selector">
             <button
               className={view === "teams" ? "active" : ""}
               onClick={() => setView("teams")}
@@ -289,6 +295,8 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
             >
               Moves
             </button>
+            <button className={view === "leads" ? "active" : ""} onClick={() => setView("leads")}>Leads</button>
+            <button className={view === "items" ? "active" : ""} onClick={() => setView("items")}>Items</button>
           </div>
         </div>
 
@@ -447,7 +455,7 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
             <div className="results-toolbar">
               <span className="hint">
                 {view !== "teams"
-                  ? `${results.length} equipos`
+                ? `${baseResults.length} ${baseResults.length === 1 ? "partida" : "partidas"}`
                   : groupRepeats && teamRows.length !== filteredResults.length
                     ? `${teamRows.length} equipos · ${filteredResults.length} partidas`
                     : filteredResults.length !== results.length
@@ -524,6 +532,16 @@ export function Analysis({ results, summary, refreshing, onNewScout }: Props) {
               <UsageTable rows={usageRows} comboSize={comboSize} />
             ) : view === "moves" ? (
               <MoveUsageCards rows={moveRows} />
+            ) : view === "leads" ? (
+              <>
+                <p className="hint">Leads revelados en {leadGames} de {baseResults.length} partidas. Porcentajes sobre las partidas con lead conocido.</p>
+                {leadRows.length ? <UsageTable rows={leadRows} comboSize={1} /> : <div className="card empty"><h3>No hay leads registrados</h3><p>Repetí el scout para obtener los leads de las replays disponibles.</p></div>}
+              </>
+            ) : view === "items" ? (
+              <>
+                <p className="hint">Objetos revelados por Pokémon. Porcentajes sobre todas sus apariciones, incluidos los ítems no revelados.</p>
+                <ItemUsageCards rows={itemRows} />
+              </>
             ) : filteredResults.length === 0 ? (
               <div className="card empty">
                 <h3>Ningún equipo coincide con el filtro</h3>

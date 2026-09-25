@@ -18,14 +18,15 @@ export function ScoutForm({ onScout }: Props) {
       .split(/[\n,]/)
       .map((u) => u.trim())
       .filter(Boolean);
-    const s = parseInt(start, 10);
-    const f = parseInt(end, 10);
+    const s = /^\d+$/.test(start.trim()) ? Number(start) : NaN;
+    const f = /^\d+$/.test(end.trim()) ? Number(end) : NaN;
     const fmt = format.trim().toLowerCase();
 
     if (users.length === 0) return setError("Ingresá al menos un username.");
     if (!/^gen\d+[a-z0-9]+$/.test(fmt))
       return setError('La tier debe tener el formato "genXtier", ej: gen7ou.');
-    if (isNaN(s) || isNaN(f)) return setError("Los números de inicio y final son obligatorios.");
+    if (!Number.isSafeInteger(s) || !Number.isSafeInteger(f) || s < 1 || f < 1)
+      return setError("Inicio y final deben ser números enteros positivos.");
     const range = Math.abs(f - s) + 1;
     if (range > 3000)
       return setError(`El rango tiene ${range.toLocaleString()} replays. Máximo permitido: 3000.`);

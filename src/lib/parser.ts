@@ -75,10 +75,13 @@ function baseSpecies(species: string): string {
 export function parseReplayLog(log: string): {
   players: Record<string, string>; // p1 -> nombre
   teams: Record<string, PokemonSet[]>; // p1 -> equipo
+  leads: Record<string, string[]>;
   winner?: string; // nombre del ganador (undefined si empate o replay cortada)
 } {
   const players: Record<string, string> = {};
   let winner: string | undefined;
+  let opening = true;
+  const leadSlots = new Map<string, string>();
   const teams: Record<string, PlayerTeam> = { p1: { mons: [] }, p2: { mons: [] } };
 
   const findByNick = (player: string, nick: string): TrackedMon | undefined =>
@@ -126,6 +129,10 @@ export function parseReplayLog(log: string): {
     const cmd = parts[1];
 
     switch (cmd) {
+      case "turn": {
+        opening = false;
+        break;
+      }
       case "win": {
         // |win|Nombre del jugador
         winner = parts[2];
@@ -154,7 +161,11 @@ export function parseReplayLog(log: string): {
       case "replace": {
         // |switch|p1a: Nick|Charizard, L82, M|100/100
         const ref = parsePokemonRef(parts[2]);
-        if (ref) resolveSwitch(ref.player, ref.nick, parts[3] ?? "");
+        if (ref) {
+          resolveSwitch(ref.player, ref.nick, parts[3] ?? "");
+          const slot = parts[2].split(":")[0];
+          if (opening && cmd === "switch" && !leadSlots.has(slot)) leadSlots.set(slot, speciesFromDetails(parts[3] ?? ""));
+        }
         break;
       }
       case "detailschange": {
@@ -166,6 +177,7 @@ export function parseReplayLog(log: string): {
         break;
       }
       case "move": {
+        opening = false;
         // |move|p1a: Nick|Flare Blitz|p2a: Rival
         const ref = parsePokemonRef(parts[2]);
         const moveName = parts[3];
@@ -309,6 +321,7 @@ export function parseReplayLog(log: string): {
   return {
     players,
     teams: { p1: teams.p1.mons.map((m) => m.set), p2: teams.p2.mons.map((m) => m.set) },
+    leads: Object.fromEntries(["p1", "p2"].map((p) => [p, [...leadSlots].filter(([slot]) => slot.startsWith(p)).map(([, species]) => species)])),
     winner,
   };
 }

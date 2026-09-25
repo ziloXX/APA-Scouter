@@ -576,6 +576,9 @@ button:disabled {
   font-weight: 600;
 }
 
+.view-selector { flex-wrap: wrap; }
+.view-selector button { flex: 1 0 28%; }
+
 /* Chips de filtro */
 .filter-chips {
   display: flex;

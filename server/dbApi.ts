@@ -1,35 +1,19 @@
 import type { Connect } from "vite";
 import type { ServerResponse } from "node:http";
 import { openDb, type ScouterDb } from "./db";
-
-function readBody(req: Connect.IncomingMessage): Promise<any> {
-  return new Promise((resolve, reject) => {
-    let data = "";
-    req.on("data", (c) => (data += c));
-    req.on("end", () => {
-      try {
-        resolve(data ? JSON.parse(data) : {});
-      } catch (e) {
-        reject(e);
-      }
-    });
-    req.on("error", reject);
-  });
-}
-
-function json(res: ServerResponse, status: number, payload: unknown) {
-  res.statusCode = status;
-  res.setHeader("content-type", "application/json");
-  res.end(JSON.stringify(payload));
-}
+import { HttpError, json, readJson } from "./http";
+import { validateDbBody } from "./dbValidation";
 
 /**
  * Endpoints de la base de datos del scouter, montados en /api/db/*.
  * SQLite corre en el server: el navegador solo intercambia JSON.
  */
-export function createDbApi(): Connect.NextHandleFunction {
+export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect.NextHandleFunction {
   let dbPromise: Promise<ScouterDb> | null = null;
-  const getDb = () => (dbPromise ??= openDb());
+  const getDb = () => (dbPromise ??= connect().catch((error) => {
+    dbPromise = null; // A transient database outage must not poison this process forever.
+    throw error;
+  }));
 
   return async (req, res: ServerResponse) => {
     try {
@@ -48,7 +32,8 @@ export function createDbApi(): Connect.NextHandleFunction {
         });
       }
 
-      const body = await readBody(req);
+      const body = await readJson(req);
+      validateDbBody(path, body);
       const d = await getDb();
       switch (path) {
         case "/replays": {
@@ -80,6 +65,7 @@ export function createDbApi(): Connect.NextHandleFunction {
           return json(res, 200, { alts, coverage, scoutReplays });
         }
         case "/smogon-save": {
+          if (body.identityPolicy === "pairing-v3") await d.invalidateLegacyScout(body.smogonId, body.replaceDerived === true);
           await d.upsertReplays(body.replays ?? []);
           await d.addScoutReplays(body.scoutReplays ?? []);
           await d.addAlts(body.alts ?? []);
@@ -120,6 +106,10 @@ export function createDbApi(): Connect.NextHandleFunction {
           return json(res, 404, { error: "Endpoint desconocido" });
       }
     } catch (e) {
+      if (e instanceof HttpError) {
+        if (e.status === 405) res.setHeader("allow", "POST");
+        return json(res, e.status, { error: e.message });
+      }
       // El detalle queda en los logs del servidor; al público solo un genérico
       console.error("[api/db]", req.url, e);
       return json(res, 500, {

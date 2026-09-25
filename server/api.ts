@@ -1,31 +1,11 @@
 import type { Connect } from "vite";
 import type { ServerResponse } from "node:http";
 import { SmogonClient } from "./smogon";
+import { HttpError, json, readJson, positiveInteger } from "./http";
 
 export interface SmogonAccount {
   user: string;
   pass: string;
-}
-
-function readBody(req: Connect.IncomingMessage): Promise<any> {
-  return new Promise((resolve, reject) => {
-    let data = "";
-    req.on("data", (c) => (data += c));
-    req.on("end", () => {
-      try {
-        resolve(data ? JSON.parse(data) : {});
-      } catch (e) {
-        reject(e);
-      }
-    });
-    req.on("error", reject);
-  });
-}
-
-function json(res: ServerResponse, status: number, payload: unknown) {
-  res.statusCode = status;
-  res.setHeader("content-type", "application/json");
-  res.end(JSON.stringify(payload));
 }
 
 /**
@@ -46,12 +26,20 @@ export function createSmogonApi(accounts: SmogonAccount[]): Connect.NextHandleFu
 
   return async (req, res: ServerResponse) => {
     try {
+      const body = await readJson(req, 64 * 1024);
+      if (body.threadId !== undefined) positiveInteger(body.threadId, "threadId");
+      if (body.fromPage !== undefined) positiveInteger(body.fromPage, "fromPage", 10000);
+      if (body.maxPages !== undefined) positiveInteger(body.maxPages, "maxPages", 60);
+      for (const field of ["keywords", "users", "newerThan", "olderThan"]) {
+        if (body[field] !== undefined && (typeof body[field] !== "string" || body[field].length > 500)) {
+          throw new HttpError(400, `${field} inválido`);
+        }
+      }
       if (clients.length === 0) {
         return json(res, 500, {
           error: "No hay cuentas de Smogon configuradas: revisá SMOGON_ACCOUNTS en .env",
         });
       }
-      const body = await readBody(req);
       // req.url ya viene sin el prefijo /api/smogon
       switch (req.url?.split("?")[0]) {
         case "/search-posts": {
@@ -67,7 +55,7 @@ export function createSmogonApi(accounts: SmogonAccount[]): Connect.NextHandleFu
           return json(res, 200, { hits });
         }
         case "/post": {
-          if (!body.url?.startsWith("https://www.smogon.com/")) {
+          if (typeof body.url !== "string" || !body.url.startsWith("https://www.smogon.com/forums/")) {
             return json(res, 400, { error: "URL inválida" });
           }
           return json(res, 200, await pickAny().fetchPost(body.url));
@@ -84,6 +72,10 @@ export function createSmogonApi(accounts: SmogonAccount[]): Connect.NextHandleFu
           return json(res, 404, { error: "Endpoint desconocido" });
       }
     } catch (e) {
+      if (e instanceof HttpError) {
+        if (e.status === 405) res.setHeader("allow", "POST");
+        return json(res, e.status, { error: e.message });
+      }
       // El detalle queda en los logs del servidor; al público solo un genérico
       console.error("[api/smogon]", req.url, e);
       return json(res, 500, {

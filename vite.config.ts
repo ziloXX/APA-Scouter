@@ -15,11 +15,19 @@ export default defineConfig(({ mode }) => {
       {
         name: "apa-scouter-server",
         configureServer(server) {
+          server.middlewares.use("/api/access", (_req, res) => {
+            res.setHeader("content-type", "application/json");
+            res.end('{"ok":true}');
+          });
           server.middlewares.use("/showdown-replays", replayProxy);
           server.middlewares.use("/api/smogon", smogonApi);
           server.middlewares.use("/api/db", dbApi);
         },
         configurePreviewServer(server) {
+          server.middlewares.use("/api/access", (_req, res) => {
+            res.setHeader("content-type", "application/json");
+            res.end('{"ok":true}');
+          });
           server.middlewares.use("/showdown-replays", replayProxy);
           server.middlewares.use("/api/smogon", smogonApi);
           server.middlewares.use("/api/db", dbApi);
