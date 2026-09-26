@@ -11,6 +11,7 @@ import { toId } from "../lib/normalize";
 import { dbApi } from "../lib/scoutCache";
 
 interface Props {
+  mode: "livetour" | "smogon";
   results: ScoutedTeam[];
   /** Pares etiqueta/valor para el resumen de la barra lateral */
   summary: Array<{ label: string; value: string }>;
@@ -24,7 +25,7 @@ type ViewMode = "teams" | "usage" | "moves" | "leads" | "items";
 
 const PAGE_SIZES = [5, 10, 20, 50];
 
-export function Analysis({ results, summary, refreshing, warning, onNewScout }: Props) {
+export function Analysis({ mode, results, summary, refreshing, warning, onNewScout }: Props) {
   const [view, setView] = useState<ViewMode>("teams");
 
   // --- Filtro de torneos (aplica a ambas vistas) ---
@@ -46,8 +47,7 @@ export function Analysis({ results, summary, refreshing, warning, onNewScout }: 
   // --- Copiado de la lista de replays visibles ---
   const [copied, setCopied] = useState(false);
 
-  // --- Compartir scout (snapshot en la base de datos) ---
-  const [shareToken, setShareToken] = useState<string | null>(null);
+  // --- Compartir scout (enlace estable por usuario y tier en Smogon) ---
   const [shareState, setShareState] = useState<"idle" | "saving" | "copied" | "error">("idle");
 
   // --- Slider de combos (vista de usage) ---
@@ -160,15 +160,16 @@ export function Analysis({ results, summary, refreshing, warning, onNewScout }: 
   };
 
   const shareScout = async () => {
-    if (shareState === "saving") return;
+    if (shareState === "saving" || refreshing || warning) return;
     try {
-      let token = shareToken;
-      if (!token) {
-        setShareState("saving");
-        const r = await dbApi<{ token: string }>("/shared", { kind: "scout", summary, results });
-        token = r.token;
-        setShareToken(token);
-      }
+      setShareState("saving");
+      const smogonId = summary.find((row) => row.label === "Rival (Smogon)")?.value;
+      const format = summary.find((row) => row.label === "Tier")?.value;
+      const r = await dbApi<{ token: string }>("/shared", {
+        kind: mode, summary, results,
+        ...(mode === "smogon" ? { smogonId: toId(smogonId ?? ""), format } : {}),
+      });
+      const token = r.token;
       const url = `${location.origin}${location.pathname}#/scout/${token}`;
       await copyText(url);
       setShareState("copied");
@@ -494,7 +495,7 @@ export function Analysis({ results, summary, refreshing, warning, onNewScout }: 
                 <button
                   className={"copy-btn" + (shareState === "copied" ? " copied" : "")}
                   onClick={shareScout}
-                  disabled={shareState === "saving"}
+                  disabled={shareState === "saving" || refreshing || Boolean(warning)}
                   title="Genera un link para que otros vean este scout"
                 >
                   {shareState === "copied" ? (

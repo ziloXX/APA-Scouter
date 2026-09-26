@@ -1,6 +1,7 @@
 import { createClient, type Client, type InArgs } from "@libsql/client";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { toId } from "../src/lib/normalize";
 
 export interface StoredReplay {
   id: string;
@@ -103,7 +104,66 @@ CREATE TABLE IF NOT EXISTS shared_scouts (
   kind TEXT NOT NULL,
   summary TEXT NOT NULL,
   results TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS shared_scout_keys (
+  scout_key TEXT PRIMARY KEY,
+  token TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS shared_scout_aliases (
+  token TEXT PRIMARY KEY,
+  scout_key TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS maintenance_migrations (
+  name TEXT PRIMARY KEY,
+  completed_at INTEGER NOT NULL
 );`;
+
+const PURGE_ID = "2026-09-25-quality-reset-and-stable-links";
+
+function scoutKey(smogonId: string, format: string): string | null {
+  const user = toId(smogonId);
+  const tier = toId(format);
+  return user && tier ? `smogon:${user}:${tier}` : null;
+}
+
+function legacyScoutKey(summaryJson: string): string | null {
+  try {
+    const summary = JSON.parse(summaryJson);
+    if (!Array.isArray(summary)) return null;
+    const user = summary.find((row) => row?.label === "Rival (Smogon)")?.value;
+    const tier = summary.find((row) => row?.label === "Tier")?.value;
+    return typeof user === "string" && typeof tier === "string" ? scoutKey(user, tier) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One-time reset: retain only manual identities and historic token aliases, never stale scout payloads. */
+async function migrateQualityReset(db: Client) {
+  const done = await db.execute({ sql: "SELECT 1 FROM maintenance_migrations WHERE name = ?", args: [PURGE_ID] });
+  if (done.rows.length) return;
+
+  const legacy = (await db.execute("SELECT token, created_at, summary FROM shared_scouts ORDER BY created_at DESC, token DESC")).rows;
+  const aliases: Array<{ sql: string; args: InArgs }> = [];
+  for (const row of legacy) {
+    const key = legacyScoutKey(String(row.summary));
+    if (!key) continue;
+    aliases.push({ sql: "INSERT OR IGNORE INTO shared_scout_keys (scout_key, token) VALUES (?, ?)", args: [key, String(row.token)] });
+    aliases.push({ sql: "INSERT OR IGNORE INTO shared_scout_aliases (token, scout_key) VALUES (?, ?)", args: [String(row.token), key] });
+  }
+  // The marker is written only after every alias is persisted; interruption is safe to retry.
+  for (let i = 0; i < aliases.length; i += 100) await db.batch(aliases.slice(i, i + 100), "write");
+  await db.batch([
+    { sql: "DELETE FROM shared_scouts", args: [] },
+    { sql: "DELETE FROM scout_replays", args: [] },
+    { sql: "DELETE FROM smogon_coverage", args: [] },
+    { sql: "DELETE FROM livetour_coverage", args: [] },
+    { sql: "DELETE FROM replays", args: [] },
+    { sql: "DELETE FROM thread_posts", args: [] },
+    { sql: "DELETE FROM alts WHERE source <> 'manual'", args: [] },
+    { sql: "INSERT OR IGNORE INTO maintenance_migrations (name, completed_at) VALUES (?, ?)", args: [PURGE_ID, Date.now()] },
+  ], "write");
+}
 
 /**
  * Base de datos del scouter sobre libSQL: archivo local en desarrollo
@@ -117,6 +177,7 @@ export async function openDb() {
     authToken: process.env.TURSO_AUTH_TOKEN || undefined,
   });
   await db.executeMultiple(SCHEMA);
+  await migrateQualityReset(db);
 
   const all = async (sql: string, args: InArgs = []) => (await db.execute({ sql, args })).rows;
 
@@ -290,18 +351,36 @@ export async function openDb() {
       );
     },
 
-    async saveSharedScout(kind: string, summary: string, results: string): Promise<string> {
-      const token = randomUUID().replace(/-/g, "").slice(0, 12);
-      await db.execute({
-        sql: `INSERT INTO shared_scouts (token, created_at, kind, summary, results) VALUES (?, ?, ?, ?, ?)`,
-        args: [token, Date.now(), kind, summary, results],
-      });
-      return token;
+    async saveSharedScout(kind: string, summary: string, results: string, smogonId?: string, format?: string): Promise<string> {
+      const key = kind === "smogon" && smogonId && format ? scoutKey(smogonId, format) : null;
+      if (kind === "smogon" && !key) throw new Error("Smogon scout identity required");
+      const freshToken = randomUUID().replace(/-/g, "").slice(0, 12);
+      if (key) {
+        await db.execute({ sql: "INSERT OR IGNORE INTO shared_scout_keys (scout_key, token) VALUES (?, ?)", args: [key, freshToken] });
+        const canonical = await all("SELECT token FROM shared_scout_keys WHERE scout_key = ?", [key]);
+        const token = String(canonical[0].token);
+        await db.batch([
+          { sql: "INSERT OR IGNORE INTO shared_scout_aliases (token, scout_key) VALUES (?, ?)", args: [token, key] },
+          { sql: `INSERT INTO shared_scouts (token, created_at, kind, summary, results) VALUES (?, ?, ?, ?, ?)
+                  ON CONFLICT(token) DO UPDATE SET created_at = excluded.created_at, kind = excluded.kind,
+                  summary = excluded.summary, results = excluded.results`, args: [token, Date.now(), kind, summary, results] },
+        ], "write");
+        return token;
+      }
+      await db.execute({ sql: "INSERT INTO shared_scouts (token, created_at, kind, summary, results) VALUES (?, ?, ?, ?, ?)", args: [freshToken, Date.now(), kind, summary, results] });
+      return freshToken;
     },
 
     async getSharedScout(token: string) {
-      const rows = await all(`SELECT * FROM shared_scouts WHERE token = ?`, [token]);
+      const canonical = await this.resolveSharedScoutToken(token);
+      const rows = await all("SELECT * FROM shared_scouts WHERE token = ?", [canonical ?? token]);
       return rows[0] ?? null;
+    },
+
+    async resolveSharedScoutToken(token: string): Promise<string | null> {
+      const rows = await all(`SELECT k.token FROM shared_scout_aliases a
+        JOIN shared_scout_keys k ON k.scout_key = a.scout_key WHERE a.token = ?`, [token]);
+      return rows.length ? String(rows[0].token) : null;
     },
   };
 }

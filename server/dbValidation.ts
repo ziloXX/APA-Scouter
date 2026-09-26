@@ -1,5 +1,6 @@
 import { HttpError, positiveInteger, requireText } from "./http";
 import { replayLink } from "../src/lib/replayUrl";
+import { toId } from "../src/lib/normalize";
 
 const bad = (field: string): never => { throw new HttpError(400, `${field} inválido`); };
 function record(value: unknown): asserts value is Record<string, any> {
@@ -94,7 +95,7 @@ export function validateDbBody(path: string, body: Record<string, any>) {
     }
   }
   if (path === "/shared") {
-    if (body.kind !== undefined && !["scout", "smogon", "livetour"].includes(body.kind)) bad("kind");
+    if (!["scout", "smogon", "livetour"].includes(body.kind)) bad("kind");
     if (!Array.isArray(body.summary) || !Array.isArray(body.results)) bad("Scout compartido");
     rows(body, "summary", (row) => { record(row); textFields(row, ["label"]); if (typeof row.value !== "string") bad("value"); });
     rows(body, "results", (row) => {
@@ -106,5 +107,15 @@ export function validateDbBody(path: string, body: Record<string, any>) {
       if (row.uploadTime !== undefined && (typeof row.uploadTime !== "number" || !Number.isFinite(row.uploadTime))) bad("uploadTime");
       if (row.tournament !== undefined) requireText(row.tournament, "tournament", 1000);
     });
+    if (body.kind === "smogon") {
+      requireText(body.smogonId, "smogonId", 256);
+      requireText(body.format, "format", 128);
+      const user = toId(body.smogonId);
+      const tier = toId(body.format);
+      const summaryUser = body.summary.find((row: any) => row.label === "Rival (Smogon)")?.value;
+      const summaryTier = body.summary.find((row: any) => row.label === "Tier")?.value;
+      if (!user || !tier || toId(summaryUser ?? "") !== user || toId(summaryTier ?? "") !== tier ||
+          body.results.some((row: any) => toId(row.format) !== tier)) bad("Identidad del scout");
+    }
   }
 }
