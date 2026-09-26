@@ -2,6 +2,7 @@ import { createClient, type Client, type InArgs } from "@libsql/client";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { toId } from "../src/lib/normalize";
+import type { ScoutRefresh } from "../src/lib/scoutCache";
 
 export interface StoredReplay {
   id: string;
@@ -116,6 +117,12 @@ CREATE TABLE IF NOT EXISTS shared_scout_aliases (
 CREATE TABLE IF NOT EXISTS maintenance_migrations (
   name TEXT PRIMARY KEY,
   completed_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scout_refresh (
+  smogon_id TEXT NOT NULL,
+  format TEXT NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (smogon_id, format)
 );`;
 
 const PURGE_ID = "2026-09-25-quality-reset-and-stable-links";
@@ -225,6 +232,7 @@ export async function openDb() {
       const sources = replaceDerived ? "'scout', 'pairing-v1', 'pairing-v2', 'pairing-v3'" : "'scout', 'pairing-v1', 'pairing-v2'";
       const legacy = `EXISTS (SELECT 1 FROM alts WHERE smogon_id = ? AND source IN (${sources}))`;
       await db.batch([
+        { sql: `DELETE FROM scout_refresh WHERE smogon_id = ? AND (${legacy} OR ?)`, args: [smogonId, smogonId, replaceDerived ? 1 : 0] },
         { sql: `DELETE FROM scout_replays WHERE smogon_id = ? AND ${legacy}`, args: [smogonId, smogonId] },
         { sql: `DELETE FROM smogon_coverage WHERE smogon_id = ? AND ${legacy}`, args: [smogonId, smogonId] },
         { sql: `DELETE FROM alts WHERE smogon_id = ? AND source IN (${sources})`, args: [smogonId] },
@@ -249,6 +257,22 @@ export async function openDb() {
          WHERE smogon_id = ? AND format = ? ORDER BY from_date`,
         [smogonId, format]
       )) as unknown as DateRange[],
+
+    async getScoutRefresh(smogonId: string, format: string): Promise<ScoutRefresh | null> {
+      const rows = await all("SELECT data FROM scout_refresh WHERE smogon_id = ? AND format = ?", [smogonId, format]);
+      return rows.length ? JSON.parse(String(rows[0].data)) : null;
+    },
+
+    async saveScoutRefresh(smogonId: string, format: string, refresh: ScoutRefresh) {
+      await db.execute({
+        sql: `INSERT INTO scout_refresh (smogon_id, format, data) VALUES (?, ?, ?)
+          ON CONFLICT(smogon_id, format) DO UPDATE SET data = excluded.data
+          WHERE json_extract(excluded.data, '$.checkedAt') >= json_extract(scout_refresh.data, '$.checkedAt')
+            AND json_extract(excluded.data, '$.from') <= json_extract(scout_refresh.data, '$.from')
+            AND json_extract(excluded.data, '$.to') >= json_extract(scout_refresh.data, '$.to')`,
+        args: [smogonId, format, JSON.stringify(refresh)],
+      });
+    },
 
     /** Agrega un rango y fusiona los solapados/adyacentes en filas mínimas */
     async addSmogonCoverage(smogonId: string, format: string, range: DateRange) {
@@ -346,12 +370,13 @@ export async function openDb() {
           { sql: `DELETE FROM alts WHERE smogon_id = ?`, args: [smogonId] as InArgs },
           { sql: `DELETE FROM scout_replays WHERE smogon_id = ?`, args: [smogonId] as InArgs },
           { sql: `DELETE FROM smogon_coverage WHERE smogon_id = ?`, args: [smogonId] as InArgs },
+          { sql: `DELETE FROM scout_refresh WHERE smogon_id = ?`, args: [smogonId] as InArgs },
         ],
         "write"
       );
     },
 
-    async saveSharedScout(kind: string, summary: string, results: string, smogonId?: string, format?: string): Promise<string> {
+    async saveSharedScout(kind: string, summary: string, results: string, smogonId?: string, format?: string, preserveExisting = false): Promise<string> {
       const key = kind === "smogon" && smogonId && format ? scoutKey(smogonId, format) : null;
       if (kind === "smogon" && !key) throw new Error("Smogon scout identity required");
       const freshToken = randomUUID().replace(/-/g, "").slice(0, 12);
@@ -362,8 +387,8 @@ export async function openDb() {
         await db.batch([
           { sql: "INSERT OR IGNORE INTO shared_scout_aliases (token, scout_key) VALUES (?, ?)", args: [token, key] },
           { sql: `INSERT INTO shared_scouts (token, created_at, kind, summary, results) VALUES (?, ?, ?, ?, ?)
-                  ON CONFLICT(token) DO UPDATE SET created_at = excluded.created_at, kind = excluded.kind,
-                  summary = excluded.summary, results = excluded.results`, args: [token, Date.now(), kind, summary, results] },
+                  ON CONFLICT(token) ${preserveExisting ? "DO NOTHING" : `DO UPDATE SET created_at = excluded.created_at, kind = excluded.kind,
+                  summary = excluded.summary, results = excluded.results`}`, args: [token, Date.now(), kind, summary, results] },
         ], "write");
         return token;
       }

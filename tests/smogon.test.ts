@@ -105,6 +105,77 @@ test("Smogon incomplete post/replay fetches preserve retryable coverage", async 
     });
     const result = await scoutSmogon({ smogonUser: "Alice", alts: [], format: "gen9ou", from: "2020-01-01", to: "2020-01-05" }, () => {}, { cancelled: false });
     assert.equal(result.length, 1); assert.equal(saved.coverage, null);
+    assert.equal(saved.refresh, null);
     t.mock.restoreAll();
   }
+});
+
+test("an hour-old completed scout searches only new posts and keeps active pairing context", async (t) => {
+  const now = Date.now(), day = new Date(now).toISOString().slice(0, 10);
+  const searches: any[] = [], threads: number[] = [];
+  let saved: any;
+  const reply = (v: unknown) => new Response(JSON.stringify(v));
+  t.mock.method(globalThis, "fetch", async (input: any, init: any) => {
+    const path = String(input), body = init?.body ? JSON.parse(init.body) : {};
+    if (path.endsWith("/scout-cache")) return reply({
+      alts: [], coverage: [{ from: "2020-01-01", to: day }],
+      scoutReplays: [{ replay_id: "cached", player_name: "Alice", p1_name: "Alice", p2_name: "Bob", data: '{"teams":{"p1":[],"p2":[]}}', won: 1 }],
+      refresh: { from: "2020-01-01", to: day, checkedAt: now - 3600000,
+        threads: [{ threadId: 42, title: "Current Cup - Round 1", lastActivity: now - 86400000 }] },
+    });
+    if (path.endsWith("/search-posts")) {
+      searches.push(body);
+      return reply({ hits: [{ date: new Date(now - 7200000).toISOString(), title: "Old Cup", threadId: 99, postUrl: "https://www.smogon.com/forums/posts/99/" }] });
+    }
+    if (path.endsWith("/thread")) {
+      threads.push(body.threadId);
+      return reply({ lastPage: 1, posts: [{ author: "Host", postId: 1, page: 1, text: "Alice vs Bob", replayLinks: [] }] });
+    }
+    if (path.endsWith("/thread-posts/add")) return reply({ ok: true });
+    if (path.includes("search.json")) return reply([]);
+    if (path.endsWith("/replays-by-player")) return reply({ replays: [] });
+    if (path.endsWith("/smogon-save")) { saved = body; return reply({ ok: true }); }
+    throw new Error(`Unexpected historical work: ${path}`);
+  });
+  const teams = await scoutSmogon({ smogonUser: "Alice", alts: [], format: "gen9ou", from: "2020-01-01", to: day }, () => {}, { cancelled: false });
+  assert.equal(teams.length, 1);
+  assert.equal(searches.length, 2);
+  assert.ok(searches.every((query) => query.newerThan === day));
+  assert.deepEqual(threads, [42], "recheck the known active pairing even when no new search mentions it");
+  assert.ok(saved.refresh.checkedAt >= now);
+});
+
+test("unchanged active results reuse evidence; an edited pairing is checked again", async (t) => {
+  const now = Date.now(), day = new Date(now).toISOString().slice(0, 10);
+  let refresh: any = { from: "2020-01-01", to: day, checkedAt: now - 3600000,
+    threads: [{ threadId: 42, title: "Current Cup - Round 1", lastActivity: now - 86400000 }] };
+  let downloads = 0, edited = false;
+  const reply = (value: unknown) => new Response(JSON.stringify(value));
+  t.mock.method(globalThis, "fetch", async (input: any, init: any) => {
+    const path = String(input), body = init?.body ? JSON.parse(init.body) : {};
+    if (path.endsWith("/scout-cache")) return reply({ alts: [], coverage: [{ from: "2020-01-01", to: day }], refresh,
+      scoutReplays: [{ replay_id: "gen9ou-1", player_name: "Alice", p1_name: "Alice", p2_name: "Bob", data: '{"teams":{"p1":[],"p2":[]}}', won: 1 }] });
+    if (path.endsWith("/search-posts")) return reply({ hits: [] });
+    if (path.endsWith("/thread")) return reply({ lastPage: 1, posts: [
+      { author: "Host", postId: 1, page: 1, text: "Alice vs Bob", evidenceText: edited ? "Alice vs **Bob**" : "**Alice** vs Bob", replayLinks: [] },
+      { author: "Alice", postId: 2, page: 1, text: "won gg", replayLinks: ["https://replay.pokemonshowdown.com/gen9ou-1"] },
+    ] });
+    if (path.endsWith("/thread-posts/add")) return reply({ ok: true });
+    if (path.includes("search.json")) return reply([]);
+    if (path.endsWith("gen9ou-1.json")) {
+      downloads++;
+      return reply({ id: "gen9ou-1", uploadtime: now / 1000 - 86400, log: "|player|p1|Alice\n|player|p2|Bob\n|win|Alice" });
+    }
+    if (path.endsWith("/replays-by-player")) return reply({ replays: [] });
+    if (path.endsWith("/smogon-save")) { refresh = body.refresh; return reply({ ok: true }); }
+    throw new Error(path);
+  });
+  const params = { smogonUser: "Alice", alts: [], format: "gen9ou", from: "2020-01-01", to: day };
+  await scoutSmogon(params, () => {}, { cancelled: false });
+  assert.equal(downloads, 1);
+  await scoutSmogon(params, () => {}, { cancelled: false });
+  assert.equal(downloads, 1, "unchanged evidence must not download the replay again");
+  edited = true;
+  await scoutSmogon(params, () => {}, { cancelled: false });
+  assert.equal(downloads, 2, "pairing edits must invalidate cached evidence");
 });

@@ -43,8 +43,15 @@ test("one-time purge removes old data, keeps manual alts and historic links, the
     assert.equal((await db.getSharedScout("cfb724566c30") as any)?.token, token);
     assert.equal(await db.saveSharedScout("smogon", summary, '[{"newer":true}]', "feaniix", "gen5ou"), token);
     assert.equal((await db.getSharedScout(token) as any)?.results, '[{"newer":true}]');
+    assert.equal(await db.saveSharedScout("smogon", summary, '[{"staleViewer":true}]', "feaniix", "gen5ou", true), token);
+    assert.equal((await db.getSharedScout(token) as any)?.results, '[{"newer":true}]', "copying an existing link must not overwrite the latest scout");
     const reopened = await openDb();
     assert.equal((await reopened.getSharedScout(token) as any)?.results, '[{"newer":true}]');
+    const refresh = { from: "2020-01-01", to: "2026-09-25", checkedAt: Date.now(), threads: [] };
+    await reopened.saveScoutRefresh("feaniix", "gen5ou", refresh);
+    assert.deepEqual(await reopened.getScoutRefresh("feaniix", "gen5ou"), refresh);
+    await reopened.saveScoutRefresh("feaniix", "gen5ou", { ...refresh, to: "2020-01-02", checkedAt: refresh.checkedAt + 1 });
+    assert.deepEqual(await reopened.getScoutRefresh("feaniix", "gen5ou"), refresh, "a narrower historical scout must not replace the latest full checkpoint");
     assert.equal(await reopened.saveSharedScout("smogon", summary.replace("gen5ou", "gen9ou"), "[]", "Feaniix", "gen9ou") === token, false);
   } finally {
     seed.close();

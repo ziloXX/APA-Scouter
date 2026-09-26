@@ -160,14 +160,14 @@ export function Analysis({ mode, results, summary, refreshing, warning, onNewSco
   };
 
   const shareScout = async () => {
-    if (shareState === "saving" || refreshing || warning) return;
+    if (shareState === "saving") return;
     try {
       setShareState("saving");
       const smogonId = summary.find((row) => row.label === "Rival (Smogon)")?.value;
       const format = summary.find((row) => row.label === "Tier")?.value;
       const r = await dbApi<{ token: string }>("/shared", {
         kind: mode, summary, results,
-        ...(mode === "smogon" ? { smogonId: toId(smogonId ?? ""), format } : {}),
+        ...(mode === "smogon" ? { smogonId: toId(smogonId ?? ""), format, preserveExisting: true } : {}),
       });
       const token = r.token;
       const url = `${location.origin}${location.pathname}#/scout/${token}`;
@@ -495,7 +495,7 @@ export function Analysis({ mode, results, summary, refreshing, warning, onNewSco
                 <button
                   className={"copy-btn" + (shareState === "copied" ? " copied" : "")}
                   onClick={shareScout}
-                  disabled={shareState === "saving" || refreshing || Boolean(warning)}
+                  disabled={shareState === "saving"}
                   title="Genera un link para que otros vean este scout"
                 >
                   {shareState === "copied" ? (
