@@ -22,9 +22,16 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
       // GET /shared/<token>
       if (req.method === "GET" && path.startsWith("/shared/")) {
         const token = path.slice("/shared/".length);
-        const row: any = await (await getDb()).getSharedScout(token);
-        if (!row) return json(res, 404, { error: "Scout compartido no encontrado" });
+        const db = await getDb();
+        const row: any = await db.getSharedScout(token);
+        if (!row) {
+          const canonicalToken = await db.resolveSharedScoutToken(token);
+          return json(res, 404, canonicalToken
+            ? { error: "Este scout fue vaciado y espera una nueva búsqueda.", canonicalToken, pending: true }
+            : { error: "Scout compartido no encontrado" });
+        }
         return json(res, 200, {
+          canonicalToken: row.token,
           kind: row.kind,
           summary: JSON.parse(row.summary),
           results: JSON.parse(row.results),
@@ -98,7 +105,9 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
           const token = await d.saveSharedScout(
             body.kind ?? "smogon",
             JSON.stringify(body.summary ?? []),
-            JSON.stringify(body.results ?? [])
+            JSON.stringify(body.results ?? []),
+            body.smogonId,
+            body.format
           );
           return json(res, 200, { token });
         }

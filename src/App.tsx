@@ -6,6 +6,8 @@ import { SmogonScoutingScreen } from "./components/SmogonScoutingScreen";
 import { Analysis } from "./components/Analysis";
 import { scoutLiveTour } from "./lib/scout";
 import { scoutSmogon, type SmogonLogEntry } from "./lib/smogonScout";
+import { dbApi } from "./lib/scoutCache";
+import { toId } from "./lib/normalize";
 import type { ScoutedTeam, ScoutParams, ScoutProgress, SmogonScoutParams } from "./types";
 
 type Screen = "form" | "scouting-livetour" | "scouting-smogon" | "analysis";
@@ -39,7 +41,7 @@ export default function App() {
   const [results, setResults] = useState<ScoutedTeam[]>([]);
   const [summary, setSummary] = useState<Array<{ label: string; value: string }>>([]);
   const cancelRef = useRef<{ cancelled: boolean }>({ cancelled: false });
-  const [sharedError, setSharedError] = useState(false);
+  const [sharedError, setSharedError] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
   const [accessChecked, setAccessChecked] = useState(false);
   const [scoutError, setScoutError] = useState<string | null>(null);
@@ -72,13 +74,24 @@ export default function App() {
       try {
         const res = await fetch(`/api/db/shared/${m[1]}`);
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
+        if (data.canonicalToken && data.canonicalToken !== m[1]) {
+          history.replaceState(null, "", `${location.pathname}#/scout/${data.canonicalToken}`);
+        }
+        if (!res.ok) {
+          if (data.pending) {
+            setMode("smogon");
+            setSharedError(data.error);
+            return;
+          }
+          throw new Error(data.error);
+        }
+        setMode(data.kind === "livetour" ? "livetour" : "smogon");
         setResults(data.results);
         setSummary(data.summary);
         setScreen("analysis");
       } catch {
         history.replaceState(null, "", location.pathname);
-        setSharedError(true);
+        setSharedError("El scout compartido no existe o fue eliminado.");
       }
     })();
   }, [accessChecked, locked]);
@@ -86,7 +99,7 @@ export default function App() {
   const newScout = () => {
     cancelRef.current.cancelled = true; // frenar cualquier refresco en segundo plano
     history.replaceState(null, "", location.pathname);
-    setSharedError(false);
+    setSharedError(null);
     setRefreshing(false);
     setScreen("form");
   };
@@ -134,11 +147,15 @@ export default function App() {
     setRefreshing(false);
     cancelRef.current = { cancelled: false };
     const run = cancelRef.current;
+    let hadWarning = false;
 
     try {
       const teams = await scoutSmogon(
         p,
-        (entry) => { if (!run.cancelled) setSmogonLog((prev) => [...prev, entry]); },
+        (entry) => {
+          if (entry.kind === "warn") hadWarning = true;
+          if (!run.cancelled) setSmogonLog((prev) => [...prev, entry]);
+        },
         run,
         // Scout ya cacheado: mostrar el análisis AL INSTANTE y seguir
         // buscando novedades en segundo plano
@@ -155,6 +172,19 @@ export default function App() {
       setSummary(smogonSummary(p, teams));
       setRefreshing(false);
       setScreen("analysis");
+      if (!hadWarning) {
+        try {
+          await dbApi("/shared", {
+            kind: "smogon", smogonId: toId(p.smogonUser), format: p.format,
+            summary: smogonSummary(p, teams), results: teams,
+          });
+        } catch (error) {
+          if (!run.cancelled) setSmogonLog((prev) => [...prev, {
+            text: `No se pudo actualizar el enlace compartido: ${error instanceof Error ? error.message : String(error)}`,
+            kind: "warn",
+          }]);
+        }
+      }
     } catch (e) {
       if (run.cancelled) return;
       setRefreshing(false);
@@ -218,7 +248,7 @@ export default function App() {
         <div className="hero">
           <Logo className="hero-logo" />
           {sharedError && (
-            <div className="error">El scout compartido no existe o fue eliminado.</div>
+            <div className="error">{sharedError}</div>
           )}
           {scoutError && <div className="error" role="alert">{scoutError}</div>}
           <div className="mode-tabs">
@@ -253,6 +283,7 @@ export default function App() {
           results={results}
           summary={summary}
           refreshing={refreshing}
+          mode={mode}
           warning={mode === "smogon" && smogonLog.some((entry) => entry.kind === "warn")
             ? "Una parte de la búsqueda tuvo problemas. Estos resultados pueden estar incompletos; reintentá el scout."
             : undefined}
