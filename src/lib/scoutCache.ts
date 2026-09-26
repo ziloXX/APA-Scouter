@@ -5,6 +5,13 @@ export interface DateRange {
   to: string;
 }
 
+export interface ScoutRefresh {
+  from: string;
+  to: string;
+  checkedAt: number;
+  threads: Array<{ threadId: number; title: string; lastActivity: number; processedBlocks?: string[] }>;
+}
+
 /** Fila de la tabla replays tal como viaja por la API */
 export interface StoredReplayWire {
   id: string;
@@ -47,7 +54,7 @@ export function addDays(date: string, days: number): string {
 export function computeDateGaps(
   requested: DateRange,
   coverage: DateRange[],
-  freshDays = 14
+  freshDays = 0
 ): DateRange[] {
   const freshStart = addDays(today(), -freshDays);
   // La cobertura solo vale hasta el día previo a la ventana fresca

@@ -10,6 +10,7 @@ import {
   today,
   addDays,
   type DateRange,
+  type ScoutRefresh,
   type StoredReplayWire,
 } from "./scoutCache";
 import type { PokemonSet, ScoutedTeam, SmogonScoutParams } from "../types";
@@ -129,6 +130,11 @@ interface FoundReplay {
 
 const DEFAULT_FROM = "2007-01-01";
 
+async function evidenceKey(value: unknown): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /** Ejecuta fn sobre items con un tope de concurrencia */
 async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
   let i = 0;
@@ -144,7 +150,7 @@ async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<v
  * el foro, reconstruye torneos para encontrar sus derrotas, junta sus alts y
  * termina barriendo la API pública de Showdown y el archivo de la base de datos.
  * Usa la DB como caché incremental: solo scoutea los rangos de fechas no cubiertos
- * (los últimos 14 días siempre se re-scoutean).
+ * La actualización conserva el contexto de torneos activos y consulta posts nuevos.
  */
 export async function scoutSmogon(
   params: SmogonScoutParams,
@@ -178,6 +184,10 @@ export async function scoutSmogon(
     from: params.from || DEFAULT_FROM,
     to: params.to || today(),
   };
+  const startedAt = Date.now();
+  let refresh: ScoutRefresh | null = null;
+  let incremental = false;
+  let nextThreads: ScoutRefresh["threads"] = [];
   const fromTs = Date.parse(requestedRange.from) / 1000;
   const toTs = Date.parse(requestedRange.to) / 1000 + 86400;
   const inRange = (uploadTime: number | undefined) =>
@@ -194,6 +204,7 @@ export async function scoutSmogon(
       alts: Array<{ alt_id: string; alt_name: string; source?: string }>;
       coverage: DateRange[];
       scoutReplays: any[];
+      refresh?: ScoutRefresh | null;
     }>("/scout-cache", { smogonId, format });
 
     // Legacy winner-based associations and their derived teams must be revalidated.
@@ -201,6 +212,7 @@ export async function scoutSmogon(
       cache.alts = cache.alts.filter((a) => !["scout", "pairing-v1", "pairing-v2", ...(params.fullRescan ? ["pairing-v3"] : [])].includes(a.source ?? ""));
       cache.scoutReplays = [];
       cache.coverage = [];
+      cache.refresh = null;
       log({ text: "Revalidando alts antiguas mediante pairings y sustituciones", kind: "info" });
     }
 
@@ -221,6 +233,11 @@ export async function scoutSmogon(
       }
     }
     gaps = computeDateGaps(requestedRange, cache.coverage);
+    refresh = cache.refresh ?? null;
+    incremental = !!refresh && requestedRange.from >= refresh.from && requestedRange.to >= refresh.to &&
+      cache.coverage.some((range) => range.from <= requestedRange.from && range.to >= refresh!.to) &&
+      gaps.every((gap) => gap.from >= refresh!.to);
+    if (incremental) nextThreads = refresh!.threads.filter((thread) => thread.lastActivity >= startedAt - 30 * 86400000);
     if (cachedTeams.length > 0) {
       log({ text: `${cachedTeams.length} equipos recuperados del caché`, kind: "info" });
     }
@@ -229,9 +246,13 @@ export async function scoutSmogon(
     // la reconstrucción puede encontrar torneos/pairings que antes eran invisibles
     const altsNuevas = params.alts.map(toId).filter((id) => id && !cachedAltIds.has(id));
     if (altsNuevas.length > 0 && cache.coverage.length > 0) {
+      incremental = false;
+      nextThreads = [];
       gaps = [requestedRange];
       log({ text: "Alts nuevas: re-scouteando todo el período", kind: "info" });
     } else if (cache.coverage.length > 0 && cache.scoutReplays.length === 0) {
+      incremental = false;
+      nextThreads = [];
       // Cobertura guardada pero sin un solo equipo: el scout que la escribió
       // falló a medias. No confiar en ella (si no, queda en 0 para siempre).
       gaps = [requestedRange];
@@ -245,6 +266,8 @@ export async function scoutSmogon(
   // "Re-scoutear todo": ignora cobertura y equipos guardados (las alts sembradas
   // se conservan) — para refrescar un scout que se sospecha incompleto
   if (params.fullRescan) {
+    incremental = false;
+    nextThreads = [];
     cachedTeams = [];
     cachedIds.clear();
     gaps = [requestedRange];
@@ -301,8 +324,18 @@ export async function scoutSmogon(
   };
 
   const userPosts: Array<{ hit: SearchHit; text: string; replayLinks: string[] }> = [];
+  const threadActivity = new Map(nextThreads.map((thread) => [thread.threadId, thread.lastActivity]));
+  const rememberHits = (hits: SearchHit[]) => {
+    for (const hit of hits) if (hit.threadId) {
+      const date = Date.parse(hit.date);
+      if (Number.isFinite(date)) threadActivity.set(hit.threadId, Math.max(threadActivity.get(hit.threadId) ?? 0, date));
+    }
+  };
+  const isNewHit = (hit: SearchHit) => !incremental || !Number.isFinite(Date.parse(hit.date)) ||
+    Date.parse(hit.date) >= refresh!.checkedAt - 60000;
 
   if (gaps.length > 0) {
+    if (incremental) log({ text: `Actualizando desde la última búsqueda: ${refresh!.to}`, kind: "info" });
     // Las búsquedas de menciones (fase 3.5) arrancan YA, en paralelo con la fase 1:
     // el pool de cuentas las reparte y se consumen más adelante
     const mentionNames = [smogonUser, ...params.alts];
@@ -317,10 +350,12 @@ export async function scoutSmogon(
             // filtran por el rango al procesarlas)
             const { hits } = await api<{ hits: SearchHit[] }>("/search-posts", {
               keywords: `"${name}"`,
-              newerThan: gap.from !== DEFAULT_FROM ? addDays(gap.from, -30) : undefined,
+              newerThan: incremental ? (gap.from < refresh!.to ? gap.from : refresh!.to)
+                : gap.from !== DEFAULT_FROM ? addDays(gap.from, -30) : undefined,
               olderThan: gap.to !== today() ? gap.to : undefined,
             });
-            out.push(...hits);
+            rememberHits(hits);
+            out.push(...hits.filter(isNewHit));
           } catch {
             scanIncomplete = true;
             log({ text: "La búsqueda de menciones tuvo problemas", kind: "warn" });
@@ -338,10 +373,12 @@ export async function scoutSmogon(
       const { hits } = await api<{ hits: SearchHit[] }>("/search-posts", {
         keywords: format,
         users: smogonUser,
-        newerThan: gap.from !== DEFAULT_FROM ? gap.from : undefined,
+        newerThan: incremental ? (gap.from < refresh!.to ? gap.from : refresh!.to)
+          : gap.from !== DEFAULT_FROM ? gap.from : undefined,
         olderThan: gap.to !== today() ? gap.to : undefined,
       });
-      gapHits.push(...hits);
+      rememberHits(hits);
+      gapHits.push(...hits.filter(isNewHit));
     }
     await mapLimit(gapHits, 5, async (hit) => {
       if (signal.cancelled) return;
@@ -381,7 +418,7 @@ export async function scoutSmogon(
     log({ text: "Reconstruyendo torneos para encontrar derrotas…", kind: "phase" });
     const coveredThreads = new Set(userPosts.map((p) => p.hit.threadId).filter(Boolean));
     const series = [...new Set(userPosts.map((p) => seriesOf(p.hit.title)))];
-    const scannedThreads: Array<{ title: string; serie: string; posts: ThreadPost[] }> = [];
+    const scannedThreads: Array<{ threadId: number; title: string; serie: string; posts: ThreadPost[] }> = [];
 
     /**
      * Escanea un thread: junta TODOS los pairings donde aparece el usuario (los torneos
@@ -410,7 +447,7 @@ export async function scoutSmogon(
         scanIncomplete = true; // thread no leído: el período no queda cubierto
         return;
       }
-      scannedThreads.push({ title: threadTitle, serie, posts: fresh.posts });
+      scannedThreads.push({ threadId, title: threadTitle, serie, posts: fresh.posts });
 
       if (dbAvailable && fresh.posts.length > 0) {
         dbApi("/thread-posts/add", {
@@ -430,6 +467,7 @@ export async function scoutSmogon(
     };
 
     const seriesEntries = new Map<number, { title: string; serie: string }>();
+    for (const thread of nextThreads) seriesEntries.set(thread.threadId, { title: thread.title, serie: seriesOf(thread.title) });
     await mapLimit(series, 3, async (serie) => {
       if (signal.cancelled) return;
       log({ text: `Serie: ${serie}`, kind: "info" });
@@ -447,6 +485,7 @@ export async function scoutSmogon(
           titleOnly: true,
           newerThan: gaps[0].from !== DEFAULT_FROM ? gaps[0].from : undefined,
         });
+        rememberHits(r.hits);
         for (const s of r.hits) {
           if (
             s.threadId &&
@@ -506,6 +545,9 @@ export async function scoutSmogon(
     // in R4 can belong to R3, including a different thread in the same series.
     const identitySeeds = new Set([smogonId, ...params.alts.map(toId)]);
     const contexts = scannedThreads.map((thread) => ({ ...thread, ...pairingTimeline(thread.posts, thread.title, tierIds) }));
+    const initialAltCount = altIds.size;
+    const initialIdentityIds = [...altIds].sort();
+    nextThreads = [];
     const parsedCache = new Map<string, ReturnType<typeof parseReplayLog>>();
     const parsedReplay = (replay: ReplayJson) => {
       if (!parsedCache.has(replay.id)) parsedCache.set(replay.id, parseReplayLog(replay.log));
@@ -520,12 +562,28 @@ export async function scoutSmogon(
       const relevant = context.history.some(isTarget) || context.posts.some((p) => identitySeeds.has(toId(p.author))) ||
         context.timeline.some(({ post, round }) => isExtension(post.text) && seriesFixtures.some((p) => p.round === previousRound(round) && isTarget(p)));
       if (!relevant) continue;
+      const lastActivity = Math.min(startedAt, threadActivity.get(context.threadId) ?? startedAt);
+      const previousBlocks = new Set(incremental ? refresh?.threads.find((thread) => thread.threadId === context.threadId)?.processedBlocks ?? [] : []);
+      const processedBlocks: string[] = [];
+      if (lastActivity >= startedAt - 30 * 86400000) nextThreads.push({ threadId: context.threadId, title: context.title, lastActivity, processedBlocks });
       log({ text: `Comprobando replays y cruces de ${context.title}…`, kind: "info" });
-      const urls = context.posts.flatMap((p) => p.replayLinks);
+      const fixtureKey = await evidenceKey([seriesFixtures.map((fixture) => JSON.stringify(fixture)).sort(), requestedRange.from, initialIdentityIds]);
+      const blocks = await Promise.all(context.timeline.flatMap(({ post, pairings, round }) =>
+        resultBlocks(post).map(async (block) => ({ block, pairings, round, key: await evidenceKey([fixtureKey, block, pairings, round]) }))));
+      const pendingBlocks = blocks.filter(({ key }) => {
+        if (!previousBlocks.has(key)) return true;
+        processedBlocks.push(key);
+        return false;
+      });
+      if (incremental && refresh?.threads.some((thread) => thread.threadId === context.threadId) &&
+          pendingBlocks.some(({ block }) => block.replayLinks.length > 0)) {
+        const tracked = nextThreads.find((thread) => thread.threadId === context.threadId);
+        if (tracked) tracked.lastActivity = startedAt;
+      }
+      const urls = pendingBlocks.flatMap(({ block }) => block.replayLinks);
       const slugs = urls.map(rememberUrl).filter((s): s is string => !!s && slugMatchesFormat(s, format));
       await prefetch(slugs);
-      for (const { post, pairings, round } of context.timeline) {
-        for (const block of resultBlocks(post)) {
+      for (const { block, pairings, round, key } of pendingBlocks) {
           let fixtures = pairings;
           if (isExtension(block.text)) {
             const reference = roundOf(block.text) ?? previousRound(round);
@@ -539,17 +597,25 @@ export async function scoutSmogon(
           }
           const ambiguous = new Set([...opponents].filter(([, names]) => names.size > 1).map(([id]) => id));
           const games: ReplayJson[] = [];
+          let completeBlock = true;
           for (const url of block.replayLinks) {
             const slug = rememberUrl(url);
             if (!slug || !slugMatchesFormat(slug, format)) continue;
             const replay = await cachedFetch(slug);
+            if (!replay?.log) completeBlock = false;
             if (replay?.log && inRange(replay.uploadtime)) games.push(replay);
           }
           for (const name of inferIdentity(fixtures, identitySeeds, block, games.map(parsedReplay), ambiguous)) {
             if (!participantIds.has(toId(name)) || identitySeeds.has(toId(name))) addAlt(name);
           }
-        }
+          if (completeBlock) processedBlocks.push(key);
       }
+    }
+    // A new verified alt can make previously unrelated private games relevant.
+    if (incremental && altIds.size > initialAltCount) {
+      const slugs = contexts.flatMap((context) => context.posts.flatMap((post) => post.replayLinks))
+        .map(rememberUrl).filter((slug): slug is string => !!slug && slugMatchesFormat(slug, format));
+      await prefetch(slugs);
     }
     // Once identities are established, accept their games even when posted by a third party.
     for (const context of contexts) for (const post of context.posts) for (const url of post.replayLinks) {
@@ -709,6 +775,8 @@ export async function scoutSmogon(
         // Solo se marca cobertura si el barrido fue completo y dio resultados:
         // un scout cortado a medias no debe impedir que se reintente después
         coverage: !scanIncomplete && results.length > 0 ? requestedRange : null,
+        refresh: !scanIncomplete && results.length > 0
+          ? { ...requestedRange, checkedAt: startedAt, threads: nextThreads } : null,
       });
       log({ text: "Scout guardado en la base de datos", kind: "info" });
     } catch {

@@ -64,12 +64,13 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
         }
         case "/scout-cache": {
           // Todo lo que el Smogon Scouter necesita para arrancar, en una sola llamada
-          const [alts, coverage, scoutReplays] = await Promise.all([
+          const [alts, coverage, scoutReplays, refresh] = await Promise.all([
             d.getAlts(body.smogonId),
             d.getSmogonCoverage(body.smogonId, body.format),
             d.getScoutReplays(body.smogonId, body.format),
+            d.getScoutRefresh(body.smogonId, body.format),
           ]);
-          return json(res, 200, { alts, coverage, scoutReplays });
+          return json(res, 200, { alts, coverage, scoutReplays, refresh });
         }
         case "/smogon-save": {
           if (body.identityPolicy === "pairing-v3") await d.invalidateLegacyScout(body.smogonId, body.replaceDerived === true);
@@ -77,6 +78,7 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
           await d.addScoutReplays(body.scoutReplays ?? []);
           await d.addAlts(body.alts ?? []);
           if (body.coverage) await d.addSmogonCoverage(body.smogonId, body.format, body.coverage);
+          if (body.coverage && body.refresh) await d.saveScoutRefresh(body.smogonId, body.format, body.refresh);
           return json(res, 200, { ok: true });
         }
         case "/livetour-coverage": {
@@ -107,7 +109,8 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
             JSON.stringify(body.summary ?? []),
             JSON.stringify(body.results ?? []),
             body.smogonId,
-            body.format
+            body.format,
+            body.preserveExisting === true
           );
           return json(res, 200, { token });
         }

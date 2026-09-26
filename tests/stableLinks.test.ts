@@ -43,6 +43,8 @@ test("one-time purge removes old data, keeps manual alts and historic links, the
     assert.equal((await db.getSharedScout("cfb724566c30") as any)?.token, token);
     assert.equal(await db.saveSharedScout("smogon", summary, '[{"newer":true}]', "feaniix", "gen5ou"), token);
     assert.equal((await db.getSharedScout(token) as any)?.results, '[{"newer":true}]');
+    assert.equal(await db.saveSharedScout("smogon", summary, '[{"staleViewer":true}]', "feaniix", "gen5ou", true), token);
+    assert.equal((await db.getSharedScout(token) as any)?.results, '[{"newer":true}]', "copying an existing link must not overwrite the latest scout");
     const reopened = await openDb();
     assert.equal((await reopened.getSharedScout(token) as any)?.results, '[{"newer":true}]');
     assert.equal(await reopened.saveSharedScout("smogon", summary.replace("gen5ou", "gen9ou"), "[]", "Feaniix", "gen9ou") === token, false);

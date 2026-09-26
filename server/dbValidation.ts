@@ -94,7 +94,23 @@ export function validateDbBody(path: string, body: Record<string, any>) {
       if (body.coverage.start > body.coverage.end) bad("coverage");
     }
   }
+  if (path === "/smogon-save" && body.refresh != null) {
+    record(body.refresh);
+    date(body.refresh.from); date(body.refresh.to);
+    if (!body.coverage || body.refresh.from !== body.coverage.from || body.refresh.to !== body.coverage.to ||
+        !Number.isSafeInteger(body.refresh.checkedAt) || body.refresh.checkedAt <= 0 || body.refresh.checkedAt > Date.now() + 60000 ||
+        !Array.isArray(body.refresh.threads)) bad("refresh");
+    rows(body.refresh, "threads", (row) => {
+      record(row); positiveInteger(row.threadId, "threadId"); requireText(row.title, "title", 1000);
+      if (!Number.isSafeInteger(row.lastActivity) || row.lastActivity <= 0 || row.lastActivity > Date.now() + 60000) bad("lastActivity");
+      if (row.processedBlocks !== undefined) {
+        if (!Array.isArray(row.processedBlocks) || row.processedBlocks.length > 10000 ||
+            row.processedBlocks.some((key: unknown) => typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key))) bad("processedBlocks");
+      }
+    });
+  }
   if (path === "/shared") {
+    if (body.preserveExisting !== undefined && typeof body.preserveExisting !== "boolean") bad("preserveExisting");
     if (!["scout", "smogon", "livetour"].includes(body.kind)) bad("kind");
     if (!Array.isArray(body.summary) || !Array.isArray(body.results)) bad("Scout compartido");
     rows(body, "summary", (row) => { record(row); textFields(row, ["label"]); if (typeof row.value !== "string") bad("value"); });
