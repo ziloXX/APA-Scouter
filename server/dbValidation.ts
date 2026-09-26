@@ -107,6 +107,11 @@ export function validateDbBody(path: string, body: Record<string, any>) {
         if (!Array.isArray(row.processedBlocks) || row.processedBlocks.length > 10000 ||
             row.processedBlocks.some((key: unknown) => typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key))) bad("processedBlocks");
       }
+      for (const key of ["firstPageKey", "lastPageKey"]) if (row[key] !== undefined &&
+          (typeof row[key] !== "string" || !/^[a-f0-9]{64}$/.test(row[key]))) bad(key);
+      if (row.lastPage !== undefined) positiveInteger(row.lastPage, "lastPage");
+      if (row.fullyCheckedAt !== undefined && (!Number.isSafeInteger(row.fullyCheckedAt) ||
+          row.fullyCheckedAt <= 0 || row.fullyCheckedAt > Date.now() + 60000)) bad("fullyCheckedAt");
     });
   }
   if (path === "/shared") {

@@ -9,7 +9,8 @@ export interface ScoutRefresh {
   from: string;
   to: string;
   checkedAt: number;
-  threads: Array<{ threadId: number; title: string; lastActivity: number; processedBlocks?: string[] }>;
+  threads: Array<{ threadId: number; title: string; lastActivity: number; processedBlocks?: string[];
+    firstPageKey?: string; lastPageKey?: string; lastPage?: number; fullyCheckedAt?: number }>;
 }
 
 /** Fila de la tabla replays tal como viaja por la API */

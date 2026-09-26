@@ -188,6 +188,7 @@ export async function scoutSmogon(
   let refresh: ScoutRefresh | null = null;
   let incremental = false;
   let nextThreads: ScoutRefresh["threads"] = [];
+  const skippedThreads = new Set<number>();
   const fromTs = Date.parse(requestedRange.from) / 1000;
   const toTs = Date.parse(requestedRange.to) / 1000 + 86400;
   const inRange = (uploadTime: number | undefined) =>
@@ -418,7 +419,8 @@ export async function scoutSmogon(
     log({ text: "Reconstruyendo torneos para encontrar derrotas…", kind: "phase" });
     const coveredThreads = new Set(userPosts.map((p) => p.hit.threadId).filter(Boolean));
     const series = [...new Set(userPosts.map((p) => seriesOf(p.hit.title)))];
-    const scannedThreads: Array<{ threadId: number; title: string; serie: string; posts: ThreadPost[] }> = [];
+    const scannedThreads: Array<{ threadId: number; title: string; serie: string; posts: ThreadPost[];
+      firstPageKey: string; lastPageKey: string; lastPage: number }> = [];
 
     /**
      * Escanea un thread: junta TODOS los pairings donde aparece el usuario (los torneos
@@ -447,7 +449,10 @@ export async function scoutSmogon(
         scanIncomplete = true; // thread no leído: el período no queda cubierto
         return;
       }
-      scannedThreads.push({ threadId, title: threadTitle, serie, posts: fresh.posts });
+      const lastPage = fresh.lastPage ?? 1;
+      scannedThreads.push({ threadId, title: threadTitle, serie, posts: fresh.posts,
+        firstPageKey: await evidenceKey(fresh.posts.filter((post) => post.page === 1)),
+        lastPageKey: await evidenceKey(fresh.posts.filter((post) => post.page === lastPage)), lastPage });
 
       if (dbAvailable && fresh.posts.length > 0) {
         dbApi("/thread-posts/add", {
@@ -506,8 +511,31 @@ export async function scoutSmogon(
     });
     // Independent tournament searches use the account pool; all thread reads share
     // one global concurrency limit instead of waiting for each series to finish.
-    await mapLimit([...seriesEntries.entries()], 4, async ([threadId, { title, serie }]) => {
+    const allEntries = [...seriesEntries.entries()];
+    const changedSeries = new Set<string>();
+    const fullThreads = new Set<number>();
+    await mapLimit(allEntries, 4, async ([threadId, { serie }]) => {
+      const known = incremental ? refresh?.threads.find((thread) => thread.threadId === threadId) : null;
+      if (known?.firstPageKey && known.lastPageKey && known.fullyCheckedAt &&
+          startedAt - known.fullyCheckedAt < 86400000) {
+        try {
+          const first = await api<{ posts: ThreadPost[]; lastPage: number }>("/thread", { threadId, fromPage: 1, maxPages: 1 });
+          const last = first.lastPage > 1
+            ? await api<{ posts: ThreadPost[] }>("/thread", { threadId, fromPage: first.lastPage, maxPages: 1 }) : first;
+          if (first.lastPage === known.lastPage &&
+              await evidenceKey(first.posts) === known.firstPageKey &&
+              await evidenceKey(last.posts) === known.lastPageKey) {
+            skippedThreads.add(threadId);
+            return;
+          }
+          changedSeries.add(serie);
+        } catch { scanIncomplete = true; }
+      } else if (!known) changedSeries.add(serie);
+      fullThreads.add(threadId);
+    });
+    await mapLimit(allEntries.filter(([id, entry]) => fullThreads.has(id) || changedSeries.has(entry.serie)), 4, async ([threadId, { title, serie }]) => {
       if (signal.cancelled) return;
+      skippedThreads.delete(threadId);
       log({ text: `Revisando ${title}…`, kind: "info" });
       await scanThread(threadId, title, serie);
       coveredThreads.add(threadId);
@@ -547,7 +575,7 @@ export async function scoutSmogon(
     const contexts = scannedThreads.map((thread) => ({ ...thread, ...pairingTimeline(thread.posts, thread.title, tierIds) }));
     const initialAltCount = altIds.size;
     const initialIdentityIds = [...altIds].sort();
-    nextThreads = [];
+    nextThreads = incremental ? refresh!.threads.filter((thread) => skippedThreads.has(thread.threadId)) : [];
     const parsedCache = new Map<string, ReturnType<typeof parseReplayLog>>();
     const parsedReplay = (replay: ReplayJson) => {
       if (!parsedCache.has(replay.id)) parsedCache.set(replay.id, parseReplayLog(replay.log));
@@ -563,9 +591,12 @@ export async function scoutSmogon(
         context.timeline.some(({ post, round }) => isExtension(post.text) && seriesFixtures.some((p) => p.round === previousRound(round) && isTarget(p)));
       if (!relevant) continue;
       const lastActivity = Math.min(startedAt, threadActivity.get(context.threadId) ?? startedAt);
-      const previousBlocks = new Set(incremental ? refresh?.threads.find((thread) => thread.threadId === context.threadId)?.processedBlocks ?? [] : []);
+      const previousBlocks = new Set(incremental && !changedSeries.has(context.serie)
+        ? refresh?.threads.find((thread) => thread.threadId === context.threadId)?.processedBlocks ?? [] : []);
       const processedBlocks: string[] = [];
-      if (lastActivity >= startedAt - 30 * 86400000) nextThreads.push({ threadId: context.threadId, title: context.title, lastActivity, processedBlocks });
+      if (lastActivity >= startedAt - 30 * 86400000) nextThreads.push({ threadId: context.threadId, title: context.title, lastActivity,
+        processedBlocks, firstPageKey: context.firstPageKey, lastPageKey: context.lastPageKey,
+        lastPage: context.lastPage, fullyCheckedAt: startedAt });
       log({ text: `Comprobando replays y cruces de ${context.title}…`, kind: "info" });
       const fixtureKey = await evidenceKey([seriesFixtures.map((fixture) => JSON.stringify(fixture)).sort(), requestedRange.from, initialIdentityIds]);
       const blocks = await Promise.all(context.timeline.flatMap(({ post, pairings, round }) =>

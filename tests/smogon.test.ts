@@ -149,17 +149,23 @@ test("unchanged active results reuse evidence; an edited pairing is checked agai
   const now = Date.now(), day = new Date(now).toISOString().slice(0, 10);
   let refresh: any = { from: "2020-01-01", to: day, checkedAt: now - 3600000,
     threads: [{ threadId: 42, title: "Current Cup - Round 1", lastActivity: now - 86400000 }] };
-  let downloads = 0, edited = false;
+  let downloads = 0, fullReads = 0, probes = 0, edited = false;
   const reply = (value: unknown) => new Response(JSON.stringify(value));
   t.mock.method(globalThis, "fetch", async (input: any, init: any) => {
     const path = String(input), body = init?.body ? JSON.parse(init.body) : {};
     if (path.endsWith("/scout-cache")) return reply({ alts: [], coverage: [{ from: "2020-01-01", to: day }], refresh,
       scoutReplays: [{ replay_id: "gen9ou-1", player_name: "Alice", p1_name: "Alice", p2_name: "Bob", data: '{"teams":{"p1":[],"p2":[]}}', won: 1 }] });
     if (path.endsWith("/search-posts")) return reply({ hits: [] });
-    if (path.endsWith("/thread")) return reply({ lastPage: 1, posts: [
-      { author: "Host", postId: 1, page: 1, text: "Alice vs Bob", evidenceText: edited ? "Alice vs **Bob**" : "**Alice** vs Bob", replayLinks: [] },
-      { author: "Alice", postId: 2, page: 1, text: "won gg", replayLinks: ["https://replay.pokemonshowdown.com/gen9ou-1"] },
-    ] });
+    if (path.endsWith("/thread")) {
+      if (body.maxPages === 1) probes++;
+      else fullReads++;
+      const posts = [
+        { author: "Host", postId: 1, page: 1, text: "Alice vs Bob", evidenceText: edited ? "Alice vs **Bob**" : "**Alice** vs Bob", replayLinks: [] },
+        { author: "Alice", postId: 2, page: 3, text: "won gg", replayLinks: ["https://replay.pokemonshowdown.com/gen9ou-1"] },
+      ];
+      return reply({ lastPage: 3, posts: body.maxPages === 1
+        ? posts.filter((post) => post.page === body.fromPage) : posts });
+    }
     if (path.endsWith("/thread-posts/add")) return reply({ ok: true });
     if (path.includes("search.json")) return reply([]);
     if (path.endsWith("gen9ou-1.json")) {
@@ -173,9 +179,13 @@ test("unchanged active results reuse evidence; an edited pairing is checked agai
   const params = { smogonUser: "Alice", alts: [], format: "gen9ou", from: "2020-01-01", to: day };
   await scoutSmogon(params, () => {}, { cancelled: false });
   assert.equal(downloads, 1);
+  assert.equal(fullReads, 1);
   await scoutSmogon(params, () => {}, { cancelled: false });
   assert.equal(downloads, 1, "unchanged evidence must not download the replay again");
+  assert.equal(fullReads, 1, "an unchanged active thread should only get a lightweight probe");
+  assert.equal(probes, 2, "probe only the pairing and newest pages of a multi-page thread");
   edited = true;
   await scoutSmogon(params, () => {}, { cancelled: false });
   assert.equal(downloads, 2, "pairing edits must invalidate cached evidence");
+  assert.equal(fullReads, 2, "an edited pairing must trigger a complete recheck");
 });
