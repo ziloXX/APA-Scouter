@@ -191,3 +191,28 @@ test("unchanged active results reuse evidence; an edited pairing is checked agai
   assert.equal(downloads, 2, "pairing edits must invalidate cached evidence");
   assert.equal(fullReads, 2, "an edited pairing must trigger a complete recheck");
 });
+
+test("historical cache skips redundant writes but stores newly discovered public replays", async (t) => {
+  let publicReplay = false, saves = 0;
+  const reply = (value: unknown) => new Response(JSON.stringify(value));
+  t.mock.method(globalThis, "fetch", async (input: any) => {
+    const path = String(input);
+    if (path.endsWith("/scout-cache")) return reply({
+      alts: [], coverage: [{ from: "2020-01-01", to: "2020-01-05" }],
+      scoutReplays: [{ replay_id: "gen9ou-1", player_name: "Alice", p1_name: "Alice", p2_name: "Bob",
+        data: '{"teams":{"p1":[],"p2":[]}}', won: 1 }],
+    });
+    if (path.includes("search.json")) return reply(publicReplay ? [{ id: "gen9ou-2", uploadtime: 1577923200 }] : []);
+    if (path.endsWith("gen9ou-2.json")) return reply({ id: "gen9ou-2", uploadtime: 1577923200,
+      log: "|player|p1|Alice\n|player|p2|Bob\n|win|Alice" });
+    if (path.endsWith("/replays-by-player")) return reply({ replays: [] });
+    if (path.endsWith("/smogon-save")) { saves++; return reply({ ok: true }); }
+    throw new Error(`Unexpected request ${path}`);
+  });
+  const params = { smogonUser: "Alice", alts: [], format: "gen9ou", from: "2020-01-01", to: "2020-01-05" };
+  assert.equal((await scoutSmogon(params, () => {}, { cancelled: false })).length, 1);
+  assert.equal(saves, 0);
+  publicReplay = true;
+  assert.equal((await scoutSmogon(params, () => {}, { cancelled: false })).length, 2);
+  assert.equal(saves, 1);
+});

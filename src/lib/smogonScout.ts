@@ -765,7 +765,9 @@ export async function scoutSmogon(
   results.sort((a, b) => (b.uploadTime ?? 0) - (a.uploadTime ?? 0));
 
   // ---------- Guardado en la base de datos ----------
-  if (dbAvailable && !signal.cancelled) {
+  // A fully covered period with no new teams already has its replays, alts and
+  // coverage in the database. Rewriting them only adds latency and DB traffic.
+  if (dbAvailable && !signal.cancelled && (gaps.length > 0 || storedReplays.length > 0 || archiveTeams.length > 0)) {
     try {
       await dbApi("/smogon-save", {
         identityPolicy: "pairing-v3",

@@ -240,7 +240,6 @@ export default function App() {
         <div className="header-text">
           <span className="header-title">Scouter</span>
           <span className="subtitle">Scouting de replays · Comunidad APA</span>
-          <small className="creator-credit">Creado por ziloXX</small>
         </div>
         <div className="flag-ribbon" aria-hidden />
       </header>

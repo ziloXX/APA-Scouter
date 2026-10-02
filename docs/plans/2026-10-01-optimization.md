@@ -4,7 +4,7 @@ Base: `ee0fd11e8c173420d13dc96e559c6f6a410a10ec` (master). Rama: `Nico/optimizac
 
 ## Alcance y diagnóstico
 
-Conservar resultados, inferencia de identidad, enlaces privados, cobertura, scouts compartidos y diseño. El único cambio visual pedido es un crédito discreto a ziloXX. No modificar producción ni borrar datos históricos.
+Conservar resultados, inferencia de identidad, enlaces privados, cobertura, scouts compartidos y diseño. No modificar producción ni borrar datos históricos.
 
 La base pasa sus 51 pruebas. La revisión de referencias no detectó variables/imports sin uso mediante TypeScript. La cantidad de líneas por sí sola no mide lentitud: priorizamos transferencias, escrituras y trabajo repetido que sí se pueden demostrar.
 
@@ -19,7 +19,7 @@ La base pasa sus 51 pruebas. La revisión de referencias no detectó variables/i
 1. Retirar escritura, lectura y validación de los endpoints obsoletos de posts. Conservar la tabla y migraciones existentes para no introducir borrados ni impedir volver a la versión anterior.
 2. Filtrar replays por jugadores dentro de la base y consultar el caché LiveTours por lotes. Mantener recuperación ante fallos sin duplicar resultados. Conservar los replays de otros jugadores como caché útil para futuras búsquedas.
 3. Comprimir respuestas textuales grandes si el cliente acepta gzip. Incorporar ETag y respuestas 304 para estáticos, mantener JSON privado con `no-store`, HTML revalidable y assets versionados inmutables. Evitar lecturas de disco síncronas por solicitud.
-4. Reutilizar el análisis de logs dentro del scout y agregar el crédito solicitado.
+4. Reutilizar el análisis de logs dentro del scout.
 
 ## Verificación y entrega
 
@@ -27,4 +27,4 @@ Agregar primero regresiones que fallen para los cambios de comportamiento. Proba
 
 ## Registro de cierre
 
-Tareas 1–4 implementadas. Se amplió el filtro del archivo Smogon al confirmar una segunda transferencia del caché inicial. Decisión: conservar tabla histórica y caché compartido útil; borrarlos habría afectado rollback o futuros scouts. Se reprodujo y corrigió también la observación del revisor sobre `Vary` en 304. Verificación final: 56/56 tests, ambos chequeos de tipos y ambos builds aprobados; crédito inspeccionado en navegador local. Mediciones, límites y decisiones en [el informe de entrega](../optimizacion-2026-10-01.md).
+Tareas 1–4 implementadas. Se amplió el filtro del archivo Smogon al confirmar una segunda transferencia del caché inicial. Decisión: conservar tabla histórica y caché compartido útil; borrarlos habría afectado rollback o futuros scouts. Se reprodujo y corrigió también la observación del revisor sobre `Vary` en 304. El encabezado original se restauró a pedido del creador. Se añadió una comparación reproducible del scout de Smogon anterior y optimizado; la medición detectó y permitió retirar una escritura redundante al repetir un scout cubierto. Resultados, límites y decisiones en [el informe de entrega](../optimizacion-2026-10-01.md).
