@@ -38,8 +38,8 @@ Bytes del cuerpo, sin contar encabezados. Build local con Node 24.19; gzip nativ
 
 | Recurso | Sin gzip / primera descarga | Con gzip / revalidación |
 | --- | ---: | ---: |
-| JavaScript del build | 349.200 B | 109.941 B (68,5 % menos) |
-| CSS del build | 15.951 B | 4.107 B (74,3 % menos) |
+| JavaScript del build | 349.168 B | 109.916 B (68,5 % menos) |
+| CSS del build | 15.896 B | 4.093 B (74,3 % menos) |
 | JSON sintético de la prueba de transporte | 82.901 B | 621 B |
 | Logo sin cambios | 1.217.204 B | 0 B de cuerpo con 304 |
 
