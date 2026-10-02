@@ -73,11 +73,6 @@ async function fetchReplayBySlug(slug: string, onFailure: () => void): Promise<R
   }
 }
 
-/** Extrae el slug de replay de una URL (conserva el hash de contraseña de las privadas) */
-function slugFromUrl(url: string): string | null {
-  return replayLink(url)?.slug ?? null;
-}
-
 /** ¿El slug pertenece a la tier buscada? ("smogtours-gen3lc-942184" o "gen3lc-259...-hash") */
 function slugMatchesFormat(slug: string, format: string): boolean {
   return new RegExp(`(?:^|-)${format}-\\d`).test(slug);
@@ -176,6 +171,11 @@ export async function scoutSmogon(
   for (const a of [smogonUser, ...params.alts]) knownNames.set(toId(a), a);
 
   const foundReplays = new Map<string, FoundReplay>(); // por id de replay
+  const parsedCache = new WeakMap<ReplayJson, ReturnType<typeof parseReplayLog>>();
+  const parsedReplay = (replay: ReplayJson) => {
+    if (!parsedCache.has(replay)) parsedCache.set(replay, parseReplayLog(replay.log));
+    return parsedCache.get(replay)!;
+  };
   /** Alguna búsqueda/lectura falló: el scout quedó incompleto y NO debe marcar cobertura */
   let scanIncomplete = false;
   const replayFailed = () => { scanIncomplete = true; };
@@ -454,21 +454,6 @@ export async function scoutSmogon(
         firstPageKey: await evidenceKey(fresh.posts.filter((post) => post.page === 1)),
         lastPageKey: await evidenceKey(fresh.posts.filter((post) => post.page === lastPage)), lastPage });
 
-      if (dbAvailable && fresh.posts.length > 0) {
-        dbApi("/thread-posts/add", {
-          threadId,
-          posts: fresh.posts
-            .filter((p) => p.postId)
-            .map((p) => ({
-              post_id: p.postId,
-              page: p.page,
-              author: p.author,
-              text: p.text,
-              links: JSON.stringify(p.replayLinks),
-            })),
-        }).catch(() => {});
-      }
-
     };
 
     const seriesEntries = new Map<number, { title: string; serie: string }>();
@@ -576,11 +561,6 @@ export async function scoutSmogon(
     const initialAltCount = altIds.size;
     const initialIdentityIds = [...altIds].sort();
     nextThreads = incremental ? refresh!.threads.filter((thread) => skippedThreads.has(thread.threadId)) : [];
-    const parsedCache = new Map<string, ReturnType<typeof parseReplayLog>>();
-    const parsedReplay = (replay: ReplayJson) => {
-      if (!parsedCache.has(replay.id)) parsedCache.set(replay.id, parseReplayLog(replay.log));
-      return parsedCache.get(replay.id)!;
-    };
     for (const context of contexts) {
       if (signal.cancelled) return [];
       const seriesFixtures = contexts.filter((c) => c.serie === context.serie).flatMap((c) => c.history);
@@ -650,7 +630,7 @@ export async function scoutSmogon(
     }
     // Once identities are established, accept their games even when posted by a third party.
     for (const context of contexts) for (const post of context.posts) for (const url of post.replayLinks) {
-      const slug = slugFromUrl(url);
+      const slug = replayLink(url)?.slug;
       if (!slug || !replayCache.has(slug)) continue;
       const replay = await cachedFetch(slug);
       if (!replay?.log || !inRange(replay.uploadtime) || cachedIds.has(replay.id)) continue;
@@ -705,12 +685,17 @@ export async function scoutSmogon(
   const archiveTeams: ScoutedTeam[] = [];
   if (dbAvailable) {
     log({ text: "Buscando en el archivo de la base de datos…", kind: "phase" });
+    const knownIds = [...new Set([...foundReplays.keys(), ...cachedIds])];
     await mapLimit([...altIds], 4, async (altId) => {
       if (signal.cancelled) return;
       try {
         const { replays } = await dbApi<{ replays: any[] }>("/replays-by-player", {
           format,
           playerId: altId,
+          // Above the API limit keep the local deduplication as a safe fallback.
+          excludeIds: knownIds.length <= 10000 ? knownIds : undefined,
+          from: fromTs,
+          to: toTs,
         });
         for (const row of replays) {
           if (foundReplays.has(row.id) || cachedIds.has(row.id)) continue;
@@ -750,7 +735,7 @@ export async function scoutSmogon(
   const newResults: ScoutedTeam[] = [];
   const storedReplays: StoredReplayWire[] = [];
   for (const { replay, source, tournament } of foundReplays.values()) {
-    const parsed = parseReplayLog(replay.log);
+    const parsed = parsedReplay(replay);
     const replayUrl = canonicalUrls.get(replay.id) ?? replay.replayUrl ?? `https://replay.pokemonshowdown.com/${replay.id}`;
     storedReplays.push(
       toStoredReplay(replay.id, format, replay.uploadtime, parsed.players, parsed.teams, parsed.winner, toId,

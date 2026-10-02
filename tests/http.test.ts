@@ -30,7 +30,10 @@ test("DB validates all rows and ranges before any write", () => {
   assert.throws(() => validateDbBody("/replays", { replays: {} }), { status: 400 });
   assert.throws(() => validateDbBody("/smogon-save", { smogonId: "a", format: "gen9ou", coverage: { from: "2024-02-30", to: "2024-03-01" } }), { status: 400 });
   assert.throws(() => validateDbBody("/livetour-save", { format: "gen9ou", coverage: { start: 3, end: 2 } }), { status: 400 });
-  assert.throws(() => validateDbBody("/thread-posts/get", { threadId: "1" }), { status: 400 });
+  assert.throws(() => validateDbBody("/replays-by-ids", { ids: ["a"], playerIds: [null] }), { status: 400 });
+  assert.throws(() => validateDbBody("/replays-by-player", { format: "gen9ou", playerId: "alice", excludeIds: [null] }), { status: 400 });
+  assert.throws(() => validateDbBody("/replays-by-player", { format: "gen9ou", playerId: "alice", from: "yesterday" }), { status: 400 });
+  assert.throws(() => validateDbBody("/replays-by-player", { format: "gen9ou", playerId: "alice", from: 2, to: 1 }), { status: 400 });
   assert.throws(() => validateDbBody("/shared", { summary: [], results: [{ replayId: "a", format: "gen9ou", playerName: "a", opponentName: "b", replayUrl: "javascript:alert(1)", team: [] }] }), { status: 400 });
   validateDbBody("/livetour-save", { format: "gen9ou", replays: [], coverage: { start: 1, end: 3000 } });
 });
@@ -40,6 +43,11 @@ test("DB rejects invalid input without opening a database and retries failed ini
   const bad = request("null"); bad.url = "/replays";
   const rejected = response(); await api(bad, rejected as any, () => {});
   assert.equal(rejected.statusCode, 400); assert.equal(calls, 0);
+  for (const path of ["/thread-posts/get", "/thread-posts/add"]) {
+    const req = request('{"threadId":1,"posts":[]}'); req.url = path;
+    const res = response(); await api(req, res as any, () => {});
+    assert.equal(res.statusCode, 404); assert.equal(calls, 0);
+  }
   for (let i = 0; i < 2; i++) {
     const req = request('{"format":"gen9ou"}'); req.url = "/livetour-coverage";
     const res = response(); await api(req, res as any, () => {}); assert.equal(res.statusCode, 500);

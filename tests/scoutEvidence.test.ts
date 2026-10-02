@@ -43,6 +43,7 @@ async function fixtureScout(t: any, posts: any[], replays: Record<string, any>, 
   let saved: any;
   const reply = (v: unknown) => new Response(JSON.stringify(v));
   const fetched: string[] = [];
+  const obsoleteWrites: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: any, init: any) => {
     const path = String(input), body = init?.body ? JSON.parse(init.body) : {};
     if (path.endsWith("/scout-cache")) return reply({ alts: cachedAlts, coverage: [], scoutReplays: [] });
@@ -53,10 +54,11 @@ async function fixtureScout(t: any, posts: any[], replays: Record<string, any>, 
     if (path.endsWith(".json")) { fetched.push(path); return reply(replays[path.split("/").at(-1)!.replace(/\.json$/, "")] ?? null); }
     if (path.endsWith("/replays-by-player")) return reply({ replays: [] });
     if (path.endsWith("/smogon-save")) { saved = body; return reply({ ok: true }); }
-    if (path.endsWith("/thread-posts/add")) return reply({ ok: true });
+    if (path.endsWith("/thread-posts/add")) { obsoleteWrites.push(path); return reply({ ok: true }); }
     throw new Error(`Unexpected ${path}`);
   });
   const results = await scoutSmogon({ smogonUser: "Feaniix", alts: [], format: "gen5ou", from: "2026-06-01", to: "2026-07-31" }, () => {}, { cancelled: false });
+  assert.deepEqual(obsoleteWrites, [], "thread text must not be stored without a reader");
   return { results, saved, fetched };
 }
 

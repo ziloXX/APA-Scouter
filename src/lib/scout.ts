@@ -91,8 +91,14 @@ export async function scoutLiveTour(
   // ---------- Números cubiertos: se resuelven desde la DB, sin tocar Showdown ----------
   if (cachedNums.length > 0) {
     try {
-      const ids = cachedNums.map((n) => `smogtours-${format}-${n}`);
-      const { replays } = await dbApi<{ replays: any[] }>("/replays-by-ids", { ids });
+      const replays: any[] = [];
+      for (let i = 0; i < cachedNums.length; i += 200) {
+        if (signal?.cancelled) return [];
+        const ids = cachedNums.slice(i, i + 200).map((n) => `smogtours-${format}-${n}`);
+        const batch = await dbApi<{ replays: any[] }>("/replays-by-ids", { ids, playerIds: [...targetIds] });
+        replays.push(...batch.replays);
+      }
+      // Publish only after every batch succeeds, so fallback cannot duplicate teams.
       for (const row of replays) {
         try {
           const data = JSON.parse(row.data) as { teams: Record<string, PokemonSet[]>; leads?: Record<string, string[]>; replayUrl?: string };

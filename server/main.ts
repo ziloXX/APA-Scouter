@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, existsSync, statSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join, extname, resolve, sep } from "node:path";
 import { replayProxy, parseAccounts } from "./replayProxy";
 import { createSmogonApi } from "./api";
 import { createDbApi } from "./dbApi";
+import { sendBody } from "./http";
 
 /**
  * Servidor standalone de APA Scouter para producción.
@@ -53,7 +55,7 @@ function searchAllowed(ip: string): boolean {
   return true;
 }
 
-const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const url = req.url ?? "/";
   const path = url.split("?")[0];
   res.setHeader("x-content-type-options", "nosniff");
@@ -115,18 +117,30 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.statusCode = 403;
     return res.end();
   }
-  if (!existsSync(file) || statSync(file).isDirectory()) file = join(DIST, "index.html");
   try {
-    const data = readFileSync(file);
-    res.setHeader("content-type", MIME[extname(file)] ?? "application/octet-stream");
-    if (path.startsWith("/assets/")) {
+    if (!(await stat(file).catch(() => null))?.isFile()) file = join(DIST, "index.html");
+    const data = await readFile(file);
+    const contentType = MIME[extname(file)] ?? "application/octet-stream";
+    res.setHeader("content-type", contentType);
+    const compressible = /^(text\/|application\/(json|javascript)|image\/svg\+xml)/.test(contentType);
+    if (compressible) res.setHeader("vary", "Accept-Encoding");
+    if (file.startsWith(join(DIST, "assets") + sep)) {
       res.setHeader("cache-control", "public, max-age=31536000, immutable");
     } else {
       // El HTML debe revalidarse siempre: si no, tras un deploy el navegador
       // puede seguir corriendo la versión vieja de la lógica de scouting
       res.setHeader("cache-control", "no-cache");
     }
-    res.end(data);
+    // A weak validator works for both identity and gzip representations.
+    const etag = `W/"${createHash("sha256").update(data).digest("hex")}"`;
+    res.setHeader("etag", etag);
+    const candidates = req.headers["if-none-match"]?.split(",").map((tag) => tag.trim().replace(/^W\//, "")) ?? [];
+    if ((req.method === "GET" || req.method === "HEAD") &&
+        (candidates.includes("*") || candidates.includes(etag.slice(2)))) {
+      res.statusCode = 304;
+      return res.end();
+    }
+    await sendBody(res, data, compressible);
   } catch {
     res.statusCode = 404;
     res.end("404");

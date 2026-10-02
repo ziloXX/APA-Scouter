@@ -91,6 +91,7 @@ test("scout continues a long thread beyond page 60 without a false warning", asy
 test("Smogon incomplete post/replay fetches preserve retryable coverage", async (t) => {
   for (const failure of ["post", "replay"]) {
     let saved: any;
+    const archiveRequests: any[] = [];
     const reply = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
     t.mock.method(globalThis, "fetch", async (input: any, init: any) => {
       const path = String(input); const body = init?.body ? JSON.parse(init.body) : {};
@@ -99,13 +100,14 @@ test("Smogon incomplete post/replay fetches preserve retryable coverage", async 
       if (path.endsWith("/post")) return reply({ error: "unavailable" }, 502);
       if (path.includes("search.json")) return reply(failure === "replay" ? [{ id: "gen9ou-2", uploadtime: 1578000000 }] : []);
       if (path.endsWith(".json")) return reply({ error: "unavailable" }, 502);
-      if (path.endsWith("/replays-by-player")) return reply({ replays: [] });
+      if (path.endsWith("/replays-by-player")) { archiveRequests.push(body); return reply({ replays: [] }); }
       if (path.endsWith("/smogon-save")) { saved = body; return reply({ ok: true }); }
       throw new Error(`Unexpected request ${path}`);
     });
     const result = await scoutSmogon({ smogonUser: "Alice", alts: [], format: "gen9ou", from: "2020-01-01", to: "2020-01-05" }, () => {}, { cancelled: false });
     assert.equal(result.length, 1); assert.equal(saved.coverage, null);
     assert.equal(saved.refresh, null);
+    assert.deepEqual(archiveRequests, [{ format: "gen9ou", playerId: "alice", excludeIds: ["cached"], from: 1577836800, to: 1578268800 }]);
     t.mock.restoreAll();
   }
 });

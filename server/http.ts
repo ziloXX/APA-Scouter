@@ -1,4 +1,35 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { gzip as gzipCallback } from "node:zlib";
+import { promisify } from "node:util";
+
+const gzip = promisify(gzipCallback);
+
+function acceptsGzip(header = ""): boolean {
+  const encodings = new Map(header.toLowerCase().split(",").map((entry) => {
+    const [name, ...params] = entry.trim().split(";");
+    const quality = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
+    const q = quality === undefined ? 1 : Number(quality.slice(2));
+    return [name.trim(), Number.isFinite(q) && q > 0 && q <= 1];
+  }));
+  return encodings.get("gzip") ?? encodings.get("*") ?? false;
+}
+
+/** Compress off the event loop, only when it saves bytes and the client accepts it. */
+export async function sendBody(res: ServerResponse, body: string | Buffer, compressible = true) {
+  let data = body;
+  if (compressible) {
+    res.setHeader("vary", "Accept-Encoding");
+    if (Buffer.byteLength(body) >= 1024 && acceptsGzip(res.req?.headers["accept-encoding"])) {
+      const compressed = await gzip(body).catch(() => null);
+      if (compressed && compressed.length < Buffer.byteLength(body)) {
+        data = compressed;
+        res.setHeader("content-encoding", "gzip");
+      }
+    }
+  }
+  res.setHeader("content-length", Buffer.byteLength(data));
+  res.end(res.req?.method === "HEAD" ? undefined : data);
+}
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -8,7 +39,7 @@ export function json(res: ServerResponse, status: number, payload: unknown) {
   res.statusCode = status;
   res.setHeader("content-type", "application/json; charset=utf-8");
   res.setHeader("cache-control", "no-store");
-  res.end(JSON.stringify(payload));
+  return sendBody(res, JSON.stringify(payload));
 }
 
 /** Limit bytes before decoding; never buffer an unbounded request in memory. */

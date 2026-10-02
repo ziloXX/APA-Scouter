@@ -61,28 +61,26 @@ export function validateDbBody(path: string, body: Record<string, any>) {
     "/replays": [], "/replays-by-player": ["format", "playerId"], "/replays-by-ids": [],
     "/alts/get": ["smogonId"], "/alts/add": [], "/scout-cache": ["smogonId", "format"],
     "/smogon-save": ["smogonId", "format"], "/livetour-coverage": ["format"],
-    "/livetour-save": ["format"], "/thread-posts/get": [], "/thread-posts/add": [],
+    "/livetour-save": ["format"],
     "/forget": ["smogonId"], "/shared": [],
   };
   if (!Object.hasOwn(fields, path)) throw new HttpError(404, "Endpoint desconocido");
   textFields(body, fields[path]);
   rows(body, "ids", (id) => requireText(id, "id"));
+  rows(body, "playerIds", (id) => requireText(id, "playerId"));
+  rows(body, "excludeIds", (id) => requireText(id, "excludeId"));
+  if (path === "/replays-by-player") {
+    for (const key of ["from", "to"]) {
+      if (body[key] !== undefined && (typeof body[key] !== "number" || !Number.isFinite(body[key]))) bad(key);
+    }
+    if (body.from !== undefined && body.to !== undefined && body.from > body.to) bad("Rango");
+  }
   rows(body, "replays", replay);
   rows(body, "alts", (row) => { record(row); textFields(row, ["smogonId", "altId", "altName", "source"]); });
   rows(body, "scoutReplays", (row) => {
     record(row); textFields(row, ["smogonId", "format", "replayId", "source", "playerName"]);
     if (row.tournament !== null) requireText(row.tournament, "tournament", 1000);
     if (row.won !== null && row.won !== 0 && row.won !== 1) bad("won");
-  });
-  if (path.startsWith("/thread-posts/")) positiveInteger(body.threadId, "threadId");
-  rows(body, "posts", (row) => {
-    record(row); positiveInteger(row.post_id, "post_id"); positiveInteger(row.page, "page");
-    for (const key of ["author", "text", "links"]) {
-      if (typeof row[key] !== "string" || row[key].length > 512 * 1024) bad(key);
-    }
-    let links;
-    try { links = JSON.parse(row.links); } catch { bad("links"); }
-    if (!Array.isArray(links) || links.some((l: unknown) => typeof l !== "string")) bad("links");
   });
   if (body.coverage != null) {
     record(body.coverage);

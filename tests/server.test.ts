@@ -2,9 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { resolve, join } from "node:path";
 
 test("production HTTP entrypoint: health, access key, JSON errors and isolated database", { timeout: 15000 }, async (t) => {
-  const child = spawn(process.execPath, [".test-build/app.cjs"], {
+  const fixture = mkdtempSync(resolve(".test-build/http-"));
+  mkdirSync(join(fixture, "dist/assets"), { recursive: true });
+  const html = "<!doctype html><title>Scouter</title>";
+  writeFileSync(join(fixture, "dist/index.html"), html);
+  writeFileSync(join(fixture, "dist/logo.png"), Buffer.alloc(2048, 42));
+  writeFileSync(join(fixture, "dist/assets/app-abc.js"), "/* script */".repeat(500));
+  const child = spawn(process.execPath, [resolve(".test-build/app.cjs")], {
+    cwd: fixture,
     env: { ...process.env, PORT: "0", APA_ACCESS_KEY: "local-test-key", TURSO_DATABASE_URL: "file::memory:", TURSO_AUTH_TOKEN: "", SMOGON_ACCOUNTS: "", SMOGON_USER: "", SMOGON_PASS: "", SMOGON_RELAY_URL: "", SMOGON_RELAY_KEY: "" },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -36,4 +45,30 @@ test("production HTTP entrypoint: health, access key, JSON errors and isolated d
   const data = await (await post("/replays-by-ids", { ids: [row.id] })).json();
   assert.equal(data.replays.length, 1);
   assert.equal(data.replays[0].p1_name, "Alice");
+  assert.equal((await (await post("/replays-by-ids", { ids: [row.id], playerIds: ["nobody"] })).json()).replays.length, 0);
+  assert.equal((await (await post("/replays-by-ids", { ids: [row.id], playerIds: ["bob"] })).json()).replays.length, 1);
+
+  const logo = await fetch(base + "/logo.png");
+  const etag = logo.headers.get("etag");
+  assert.ok(etag);
+  assert.equal(logo.headers.get("content-encoding"), null);
+  assert.equal((await logo.arrayBuffer()).byteLength, 2048);
+  const unchanged = await fetch(base + "/logo.png", { headers: { "if-none-match": `"other", ${etag}` } });
+  assert.equal(unchanged.status, 304); assert.equal(await unchanged.text(), "");
+  const head = await fetch(base + "/logo.png", { method: "HEAD" });
+  assert.equal(head.headers.get("etag"), etag); assert.equal(await head.text(), "");
+  writeFileSync(join(fixture, "dist/logo.png"), Buffer.alloc(2048, 43));
+  const changed = await fetch(base + "/logo.png", { headers: { "if-none-match": etag! } });
+  assert.equal(changed.status, 200); assert.notEqual(changed.headers.get("etag"), etag);
+  const asset = await fetch(base + "/assets/app-abc.js");
+  assert.equal(asset.headers.get("content-encoding"), "gzip");
+  assert.match(asset.headers.get("cache-control")!, /immutable/);
+  const cachedAsset = await fetch(base + "/assets/app-abc.js", { headers: { "if-none-match": asset.headers.get("etag")! } });
+  assert.equal(cachedAsset.status, 304);
+  assert.equal(cachedAsset.headers.get("vary"), "Accept-Encoding");
+  for (const path of ["/", "/scout/example", "/assets/missing.js"]) {
+    const page = await fetch(base + path);
+    assert.equal(page.headers.get("cache-control"), "no-cache");
+    assert.equal(await page.text(), html);
+  }
 });

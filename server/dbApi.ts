@@ -49,11 +49,13 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
         }
         case "/replays-by-player": {
           return json(res, 200, {
-            replays: await d.getReplaysByPlayer(body.format, body.playerId),
+            replays: await d.getReplaysByPlayer(body.format, body.playerId, {
+              excludeIds: body.excludeIds, from: body.from, to: body.to,
+            }),
           });
         }
         case "/replays-by-ids": {
-          return json(res, 200, { replays: await d.getReplaysByIds(body.ids ?? []) });
+          return json(res, 200, { replays: await d.getReplaysByIds(body.ids ?? [], body.playerIds) });
         }
         case "/alts/get": {
           return json(res, 200, { alts: await d.getAlts(body.smogonId) });
@@ -87,15 +89,6 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
         case "/livetour-save": {
           await d.upsertReplays(body.replays ?? []);
           if (body.coverage) await d.addLivetourCoverage(body.format, body.coverage);
-          return json(res, 200, { ok: true });
-        }
-        case "/thread-posts/get": {
-          if (!body.threadId) return json(res, 400, { error: "threadId requerido" });
-          return json(res, 200, await d.getThreadPosts(Number(body.threadId)));
-        }
-        case "/thread-posts/add": {
-          if (!body.threadId) return json(res, 400, { error: "threadId requerido" });
-          await d.addThreadPosts(Number(body.threadId), body.posts ?? []);
           return json(res, 200, { ok: true });
         }
         case "/forget": {

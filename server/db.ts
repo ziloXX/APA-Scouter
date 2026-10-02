@@ -206,21 +206,29 @@ export async function openDb() {
       );
     },
 
-    getReplaysByPlayer: (format: string, playerId: string) =>
-      all(`SELECT * FROM replays WHERE format = ? AND (p1_id = ? OR p2_id = ?)`, [
+    getReplaysByPlayer: (format: string, playerId: string, options: { excludeIds?: string[]; from?: number; to?: number } = {}) =>
+      all(`SELECT * FROM replays WHERE format = ? AND (p1_id = ? OR p2_id = ?)
+        AND id NOT IN (SELECT value FROM json_each(?))
+        AND (uploadtime IS NULL OR (uploadtime >= ? AND uploadtime <= ?))`, [
         format,
         playerId,
         playerId,
+        JSON.stringify(options.excludeIds ?? []),
+        options.from ?? -Number.MAX_SAFE_INTEGER,
+        options.to ?? Number.MAX_SAFE_INTEGER,
       ]),
 
-    async getReplaysByIds(ids: string[]) {
-      if (ids.length === 0) return [];
+    async getReplaysByIds(ids: string[], playerIds?: string[]) {
+      if (ids.length === 0 || playerIds?.length === 0) return [];
       const out: any[] = [];
+      const playerFilter = playerIds === undefined ? "" :
+        " AND (p1_id IN (SELECT value FROM json_each(?)) OR p2_id IN (SELECT value FROM json_each(?)))";
       // IN (...) por tandas para no exceder límites de parámetros
       for (let i = 0; i < ids.length; i += 200) {
         const chunk = ids.slice(i, i + 200);
         const q = chunk.map(() => "?").join(",");
-        out.push(...(await all(`SELECT * FROM replays WHERE id IN (${q})`, chunk)));
+        const args = playerIds === undefined ? chunk : [...chunk, JSON.stringify(playerIds), JSON.stringify(playerIds)];
+        out.push(...(await all(`SELECT * FROM replays WHERE id IN (${q})${playerFilter}`, args)));
       }
       return out;
     },
@@ -334,31 +342,6 @@ export async function openDb() {
             args: [format, r.start, r.end] as InArgs,
           })),
         ],
-        "write"
-      );
-    },
-
-    /** Posts cacheados de un thread + hasta qué página se leyó */
-    async getThreadPosts(threadId: number) {
-      const posts = await all(
-        `SELECT post_id, page, author, text, links FROM thread_posts WHERE thread_id = ? ORDER BY post_id`,
-        [threadId]
-      );
-      let lastPage = 0;
-      for (const p of posts as any[]) if (Number(p.page) > lastPage) lastPage = Number(p.page);
-      return { posts, lastPage };
-    },
-
-    async addThreadPosts(
-      threadId: number,
-      posts: Array<{ post_id: number; page: number; author: string; text: string; links: string }>
-    ) {
-      if (posts.length === 0) return;
-      await db.batch(
-        posts.map((p) => ({
-          sql: `INSERT OR REPLACE INTO thread_posts (thread_id, post_id, page, author, text, links) VALUES (?, ?, ?, ?, ?, ?)`,
-          args: [threadId, p.post_id, p.page, p.author, p.text, p.links],
-        })),
         "write"
       );
     },

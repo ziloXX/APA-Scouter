@@ -105,6 +105,11 @@ body {
   letter-spacing: 0.02em;
 }
 
+.creator-credit {
+  color: var(--text-dim);
+  font-size: 0.65rem;
+}
+
 /* Cinta de la bandera bajo el header */
 .flag-ribbon {
   position: absolute;
