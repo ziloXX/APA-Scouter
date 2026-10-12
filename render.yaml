@@ -1,0 +1,30 @@
+# Blueprint de Render: al conectar el repo, Render lee este archivo y deja todo configurado.
+# Solo hay que cargar los valores de las variables de entorno en el dashboard.
+services:
+  - type: web
+    name: apa-scouter
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build && npm run build:server
+    startCommand: npm start
+    envVars:
+      - key: SMOGON_ACCOUNTS
+        sync: false # se carga a mano en el dashboard (secreto)
+      # Relay de Cloudflare (worker/smogon-relay.js): Render tiene la IP bloqueada en Smogon y Discord
+      - key: SMOGON_RELAY_URL
+        sync: false
+      - key: SMOGON_RELAY_KEY
+        sync: false # secreto
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      # Login con Discord: sin estas tres la API rechaza todo (falla cerrada)
+      - key: DISCORD_CLIENT_ID
+        sync: false
+      - key: DISCORD_CLIENT_SECRET
+        sync: false # secreto
+      - key: PUBLIC_URL
+        sync: false # p. ej. https://apa-scouter.onrender.com (sin / final)
+      - key: ADMIN_DISCORD_IDS
+        sync: false # ids de Discord de los admins fijos, separados por coma

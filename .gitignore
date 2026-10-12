@@ -1,0 +1,20 @@
+node_modules
+dist
+dist-server
+*.local
+.env
+data/
+*.tsbuildinfo
+.test-build/
+.claude/settings.local.json
+.env.*
+
+# Solo local: pruebas, herramientas y notas de desarrollo
+tests/
+scripts/
+docs/
+.github/
+.claude/
+eslint.config.js
+.prettierrc.json
+.prettierignore
