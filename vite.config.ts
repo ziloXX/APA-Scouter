@@ -1,0 +1,44 @@
+import { defineConfig, loadEnv, type Connect } from "vite";
+import react from "@vitejs/plugin-react";
+import { replayProxy, parseAccounts } from "./server/replayProxy";
+import { createSmogonApi } from "./server/api";
+import { createDbApi, lazyDb } from "./server/dbApi";
+import { createAuth, readAuthConfig } from "./server/auth";
+import { createClientErrorApi } from "./server/clientErrors";
+
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), "");
+  const getDb = lazyDb();
+  const authGate = createAuth(readAuthConfig(env), getDb);
+  const smogonApi = createSmogonApi(parseAccounts(env));
+  const dbApi = createDbApi(getDb);
+
+  // El mismo login y control de acceso que el server de producción
+  const auth: Connect.NextHandleFunction = (req, res, next) => {
+    authGate(req, res).then((handled) => {
+      if (!handled) next();
+    }, next);
+  };
+  const mountApi = (middlewares: Connect.Server) => {
+    middlewares.use(auth);
+    middlewares.use("/showdown-replays", replayProxy);
+    middlewares.use("/api/smogon", smogonApi);
+    middlewares.use("/api/db", dbApi);
+    middlewares.use("/api/client-error", createClientErrorApi());
+  };
+
+  return {
+    plugins: [
+      react(),
+      {
+        name: "apa-scouter-server",
+        configureServer(server) {
+          mountApi(server.middlewares);
+        },
+        configurePreviewServer(server) {
+          mountApi(server.middlewares);
+        },
+      },
+    ],
+  };
+});
