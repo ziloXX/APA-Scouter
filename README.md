@@ -20,7 +20,7 @@ De cada replay lee el registro de la batalla y arma el equipo del rival con lo q
 
 Lo que encuentra queda guardado. La próxima vez que alguien busque al mismo rival, el Scouter solo revisa lo nuevo desde la última búsqueda, así que repetir un scout es mucho más rápido que el primero.
 
-Para entrar hace falta una cuenta de Discord. Las cuentas nuevas quedan en espera hasta que un admin las aprueba desde el panel de admin. Ahí también se dan o quitan permisos, se ve cuánto espacio ocupa la base y se pueden borrar los scouts que nadie usa hace meses. Cada scout guardado registra quién lo hizo.
+Para entrar hace falta una cuenta de Discord. Las cuentas nuevas quedan en espera hasta que un admin las aprueba desde el panel de admin. Ahí también se dan o quitan permisos. Cada scout guardado registra quién lo hizo.
 
 ## Cómo está hecho
 

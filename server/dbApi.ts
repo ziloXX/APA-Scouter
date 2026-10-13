@@ -5,7 +5,6 @@ import { HttpError, json, readJson } from "./http";
 import { validateDbBody } from "./dbValidation";
 import { requestAccount } from "./auth";
 import { log } from "./log";
-import { toId } from "../src/lib/normalize";
 
 /** Una conexión compartida por proceso, abierta al primer uso. */
 export function lazyDb(connect: () => Promise<ScouterDb> = openDb): () => Promise<ScouterDb> {
@@ -44,12 +43,6 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
           );
         }
         const summary = JSON.parse(row.summary);
-        // Abrir el link cuenta como uso del scout (no se purga mientras se consulte)
-        if (row.kind === "smogon") {
-          const value = (label: string) => summary.find?.((entry: any) => entry.label === label)?.value;
-          const [user, tier] = [toId(value("Rival (Smogon)") ?? ""), toId(value("Tier") ?? "")];
-          if (user && tier) await db.touchScout(user, tier);
-        }
         return json(res, 200, {
           canonicalToken: row.token,
           kind: row.kind,
@@ -82,12 +75,10 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
             d.getSmogonCoverage(body.smogonId, body.format),
             d.getScoutReplays(body.smogonId, body.format),
             d.getScoutRefresh(body.smogonId, body.format),
-            d.touchScout(body.smogonId, body.format),
           ]);
           return json(res, 200, { alts, coverage, scoutReplays, refresh });
         }
         case "/smogon-save": {
-          await d.touchScout(body.smogonId, body.format);
           if (body.identityPolicy === "pairing-v3")
             await d.invalidateLegacyScout(body.smogonId, body.replaceDerived === true);
           await d.upsertReplays(body.replays ?? []);

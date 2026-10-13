@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { toId } from "../src/lib/normalize";
 import { addDays, type ScoutRefresh } from "../src/lib/scoutCache";
 import type { AccountStatus } from "../src/lib/account";
-import { createStorage, STORAGE_SCHEMA } from "./storage";
 
 export interface StoredReplay {
   id: string;
@@ -254,19 +253,15 @@ export async function openDb() {
     url,
     authToken: process.env.TURSO_AUTH_TOKEN || undefined,
   });
-  await db.executeMultiple(SCHEMA + STORAGE_SCHEMA);
+  await db.executeMultiple(SCHEMA);
   await migrateQualityReset(db);
   // Quién hizo cada scout guardado (id de Discord). SQLite no tiene ADD COLUMN IF NOT EXISTS.
   const sharedColumns = (await db.execute("PRAGMA table_info(shared_scouts)")).rows.map((row) => String(row.name));
   if (!sharedColumns.includes("scouted_by")) await db.execute("ALTER TABLE shared_scouts ADD COLUMN scouted_by TEXT");
-  const storage = createStorage(db);
-  await storage.migrateUsage();
 
   const all = async (sql: string, args: InArgs = []) => (await db.execute({ sql, args })).rows;
 
   return {
-    ...storage,
-
     async upsertReplays(replays: StoredReplay[]) {
       if (replays.length === 0) return;
       await db.batch(
