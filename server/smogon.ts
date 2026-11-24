@@ -73,6 +73,16 @@ const PAGE_CONCURRENCY = 4;
 const PAGE_RETRIES = 3;
 const retryDelay = (attempt: number) => 1000 * 2 ** attempt + Math.random() * 500;
 
+/** Mensaje de error/aviso visible de una página del foro (sin HTML), para los logs. */
+function pageMessage(html: string): string | undefined {
+  const root = parse(html);
+  const node =
+    root.querySelector(".blockMessage--error") ??
+    root.querySelector("main h1") ??
+    root.querySelector("h1");
+  return node?.text.replace(/\s+/g, " ").trim().slice(0, 300) || undefined;
+}
+
 const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
 
 /** Mayor número de página del paginador de XenForo (0 si no hay paginador). */
@@ -164,14 +174,25 @@ export class SmogonClient {
 
   private storeCookies(res: Response) {
     for (const raw of res.headers.getSetCookie()) {
-      const [pair] = raw.split(";");
+      const [pair, ...attrs] = raw.split(";");
       const eq = pair.indexOf("=");
-      if (eq > 0) this.cookies.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+      if (eq <= 0) continue;
+      const name = pair.slice(0, eq).trim();
+      const value = pair.slice(eq + 1).trim();
+      // El foro borra cookies mandándolas vacías o ya vencidas
+      const expired = attrs.some((attr) => {
+        const [key, val = ""] = attr.trim().split("=");
+        if (key.toLowerCase() === "max-age") return Number(val) <= 0;
+        if (key.toLowerCase() === "expires") return Date.parse(val) < Date.now();
+        return false;
+      });
+      if (!value || value === "deleted" || expired) this.cookies.delete(name);
+      else this.cookies.set(name, value);
     }
   }
 
   /** fetch con cookies y seguimiento manual de redirects (para capturar set-cookie) */
-  private async request(url: string, init: RequestInit = {}, hops = 0): Promise<Response> {
+  private async request(url: string, init: RequestInit = {}, hops = 0, referer?: string): Promise<Response> {
     const target = new URL(url);
     if (target.origin !== "https://www.smogon.com" || target.username || target.password) {
       throw new Error("Smogon intentó redirigir a un destino no permitido");
@@ -192,6 +213,10 @@ export class SmogonClient {
         "sec-fetch-dest": "document",
         "sec-fetch-mode": "navigate",
         "sec-fetch-site": "same-origin",
+        // Sin token CSRF, el foro valida el origen de los formularios como haría
+        // con un navegador: los POST llevan Origin y todo pedido su Referer
+        ...(init.method && init.method !== "GET" ? { origin: "https://www.smogon.com" } : {}),
+        ...(referer ? { referer } : {}),
         cookie: this.cookieHeader(),
         ...(RELAY_URL ? { "x-relay-key": RELAY_KEY } : {}),
         ...(init.headers ?? {}),
@@ -203,7 +228,7 @@ export class SmogonClient {
       const loc = res.headers.get("location");
       if (loc) {
         await res.arrayBuffer(); // liberar el body
-        return this.request(new URL(loc, url).href, { method: "GET" }, hops + 1);
+        return this.request(new URL(loc, url).href, { method: "GET" }, hops + 1, referer);
       }
     }
     return res;
@@ -307,15 +332,32 @@ export class SmogonClient {
       remember: "1",
       ...(token ? { _xfToken: token } : {}),
     });
-    const res = await this.request(`${BASE}/login/login`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
-    });
+    const res = await this.request(
+      `${BASE}/login/login`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+      },
+      0,
+      `${BASE}/login/`,
+    );
     const html = await res.text();
-    if (LOGIN_ERROR_RE.test(html) || !this.hasSessionCookie()) {
-      log("error", "smogon-login", { user: this.user, status: res.status, cookies: [...this.cookies.keys()] });
-      throw new Error("Login en Smogon falló: revisá las cuentas de SMOGON_ACCOUNTS");
+    // Éxito = el foro ya no muestra el formulario de login. No se depende del
+    // nombre de las cookies, que Smogon ya cambió una vez (xf_ -> forum_).
+    const stillLoggedOut = /class=["']?login-form/i.test(html) || (res.status === 403 && LOGGED_OUT_RE.test(html));
+    if (!res.ok || LOGIN_ERROR_RE.test(html) || stillLoggedOut || this.cookies.size === 0) {
+      log("error", "smogon-login", {
+        user: this.user,
+        status: res.status,
+        url: this.responseUrls.get(res),
+        cookies: [...this.cookies.keys()],
+        sessionCookie: this.hasSessionCookie(),
+        stillLoggedOut,
+        title: html.match(/<title>([^<]*)/i)?.[1]?.trim(),
+        message: pageMessage(html),
+      });
+      throw new Error(`Login en Smogon falló (HTTP ${res.status}): ${pageMessage(html) ?? "revisá SMOGON_ACCOUNTS"}`);
     }
     this.rememberPage(html);
     this.session++;
@@ -368,13 +410,18 @@ export class SmogonClient {
           // El token de cualquier página ya leída sirve; el formulario solo hace falta la primera vez
           const token = cachedToken ?? this.extractToken(await this.getHtml(`${BASE}/search/?type=post`));
           params.set("_xfToken", token);
-          res = await this.request(`${BASE}/search/search?type=post`, {
-            method: "POST",
-            headers: { "content-type": "application/x-www-form-urlencoded" },
-            body: params.toString(),
-          });
+          res = await this.request(
+            `${BASE}/search/search?type=post`,
+            {
+              method: "POST",
+              headers: { "content-type": "application/x-www-form-urlencoded" },
+              body: params.toString(),
+            },
+            0,
+            `${BASE}/search/?type=post`,
+          );
         } else {
-          res = await this.request(`${BASE}/search/search?type=post&${params}`);
+          res = await this.request(`${BASE}/search/search?type=post&${params}`, {}, 0, `${BASE}/search/?type=post`);
         }
         html = await res.text();
       } catch (error) {

@@ -30,6 +30,8 @@ export default {
       "sec-fetch-dest",
       "sec-fetch-mode",
       "sec-fetch-site",
+      // Smogon ya no usa token CSRF en sus formularios: valida Origin/Referer
+      ...(discord ? [] : ["origin", "referer"]),
     ]) {
       const v = request.headers.get(h);
       if (v) headers.set(h, v);
