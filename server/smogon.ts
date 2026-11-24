@@ -192,7 +192,7 @@ export class SmogonClient {
   }
 
   /** fetch con cookies y seguimiento manual de redirects (para capturar set-cookie) */
-  private async request(url: string, init: RequestInit = {}, hops = 0, referer?: string): Promise<Response> {
+  private async request(url: string, init: RequestInit = {}, hops = 0): Promise<Response> {
     const target = new URL(url);
     if (target.origin !== "https://www.smogon.com" || target.username || target.password) {
       throw new Error("Smogon intentó redirigir a un destino no permitido");
@@ -213,10 +213,6 @@ export class SmogonClient {
         "sec-fetch-dest": "document",
         "sec-fetch-mode": "navigate",
         "sec-fetch-site": "same-origin",
-        // Sin token CSRF, el foro valida el origen de los formularios como haría
-        // con un navegador: los POST llevan Origin y todo pedido su Referer
-        ...(init.method && init.method !== "GET" ? { origin: "https://www.smogon.com" } : {}),
-        ...(referer ? { referer } : {}),
         cookie: this.cookieHeader(),
         ...(RELAY_URL ? { "x-relay-key": RELAY_KEY } : {}),
         ...(init.headers ?? {}),
@@ -228,7 +224,7 @@ export class SmogonClient {
       const loc = res.headers.get("location");
       if (loc) {
         await res.arrayBuffer(); // liberar el body
-        return this.request(new URL(loc, url).href, { method: "GET" }, hops + 1, referer);
+        return this.request(new URL(loc, url).href, { method: "GET" }, hops + 1);
       }
     }
     return res;
@@ -307,8 +303,13 @@ export class SmogonClient {
     return html.match(TOKEN_RE)?.[1] ?? this.unexpectedPage(html, "sin token CSRF");
   }
 
+  /** Smogon hoy deja la sesión en "smogon_login"; XenForo clásico, en "<prefijo>user" / "<prefijo>session" */
   private hasSessionCookie(): boolean {
-    return this.cookies.has(`${this.cookiePrefix}user`) || this.cookies.has(`${this.cookiePrefix}session`);
+    return (
+      this.cookies.has("smogon_login") ||
+      this.cookies.has(`${this.cookiePrefix}user`) ||
+      this.cookies.has(`${this.cookiePrefix}session`)
+    );
   }
 
   async ensureLogin(): Promise<void> {
@@ -332,19 +333,15 @@ export class SmogonClient {
       remember: "1",
       ...(token ? { _xfToken: token } : {}),
     });
-    const res = await this.request(
-      `${BASE}/login/login`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: body.toString(),
-      },
-      0,
-      `${BASE}/login/`,
-    );
+    const res = await this.request(`${BASE}/login/login`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
     const html = await res.text();
-    // Éxito = el foro ya no muestra el formulario de login. No se depende del
-    // nombre de las cookies, que Smogon ya cambió una vez (xf_ -> forum_).
+    // Éxito = el foro ya no muestra el formulario de login y dejó alguna cookie.
+    // No se exige un nombre de cookie puntual: Smogon ya lo cambió dos veces
+    // (xf_user -> forum_user -> smogon_login) y con credenciales malas no setea ninguna.
     const stillLoggedOut = /class=["']?login-form/i.test(html) || (res.status === 403 && LOGGED_OUT_RE.test(html));
     if (!res.ok || LOGIN_ERROR_RE.test(html) || stillLoggedOut || this.cookies.size === 0) {
       log("error", "smogon-login", {
@@ -410,18 +407,13 @@ export class SmogonClient {
           // El token de cualquier página ya leída sirve; el formulario solo hace falta la primera vez
           const token = cachedToken ?? this.extractToken(await this.getHtml(`${BASE}/search/?type=post`));
           params.set("_xfToken", token);
-          res = await this.request(
-            `${BASE}/search/search?type=post`,
-            {
-              method: "POST",
-              headers: { "content-type": "application/x-www-form-urlencoded" },
-              body: params.toString(),
-            },
-            0,
-            `${BASE}/search/?type=post`,
-          );
+          res = await this.request(`${BASE}/search/search?type=post`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: params.toString(),
+          });
         } else {
-          res = await this.request(`${BASE}/search/search?type=post&${params}`, {}, 0, `${BASE}/search/?type=post`);
+          res = await this.request(`${BASE}/search/search?type=post&${params}`);
         }
         html = await res.text();
       } catch (error) {
