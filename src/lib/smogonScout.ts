@@ -54,6 +54,9 @@ export async function scoutSmogon(
   const results = buildResults(run);
   await saveScout(run, results);
 
+  if (run.replays.failures > 0) {
+    log({ text: `${run.replays.failures} replays no respondieron en Showdown`, kind: "warn" });
+  }
   log({
     text: `${run.incomplete ? "Scout incompleto: reintentá para recuperar lo que faltó" : "Listo"}: ${results.teams.length} equipos, ${run.altIds.size} alts identificadas`,
     kind: run.incomplete ? "warn" : "phase",

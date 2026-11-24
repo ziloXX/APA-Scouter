@@ -89,6 +89,7 @@ export async function saveScout(run: ScoutRun, { teams, newTeams, stored }: Retu
     });
     log({ text: "Scout guardado en la base de datos", kind: "info" });
   } catch {
-    log({ text: "No se pudo guardar el scout en la base de datos", kind: "warn" });
+    // Los resultados están completos igual; solo no quedan en caché
+    log({ text: "No se pudo guardar el scout en la base de datos", kind: "info" });
   }
 }

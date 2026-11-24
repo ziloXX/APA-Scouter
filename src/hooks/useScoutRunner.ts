@@ -139,7 +139,9 @@ export function useScoutRunner(canUse: boolean) {
           results: teams,
         });
       } catch (error) {
-        log({ text: `No se pudo actualizar el enlace compartido: ${message(error)}`, kind: "warn" });
+        // No afecta los resultados: no dispara el aviso de búsqueda incompleta
+        reportError("smogon-share", error, context);
+        log({ text: `No se pudo actualizar el enlace compartido: ${message(error)}`, kind: "info" });
       }
     } catch (error) {
       if (run.cancelled) return;

@@ -56,11 +56,22 @@ function evidenceText(html: string): string {
 }
 
 const TOKEN_RE = /name="_xfToken"\s+value="([^"]+)"/;
+/** Prefijo de cookies de XenForo ("xf_" por defecto; Smogon usa "forum_") */
+const COOKIE_PREFIX_RE = /data-cookie-prefix="([^"]*)"/;
+/** Formulario de búsqueda: XenForo 2.3 lo manda por GET y sin token; 2.2, por POST con token */
+const SEARCH_FORM_RE = /<form\b[^>]*\baction="[^"]*\/search\/search"[^>]*>/i;
+/** Página de "tenés que iniciar sesión" (Smogon la sirve con 403 a los invitados) */
+const LOGGED_OUT_RE = /you aren't logged in|you must be logged-in|debes iniciar sesi[oó]n|class=["']?login-form/i;
+/** Respuestas de login fallido de XenForo */
+const LOGIN_ERROR_RE = /incorrect password|requested user .* could not be found|contraseña incorrecta|too many login attempts/i;
 /** Respuesta de XenForo a un token CSRF vencido o inválido */
 const SECURITY_ERROR_RE = /security error|security token|página ha expirado|page has expired/i;
 
 /** Páginas simultáneas por cuenta (threads, posts y páginas de resultados). */
 const PAGE_CONCURRENCY = 4;
+/** Reintentos de una página ante errores temporales (red, 429, 5xx) */
+const PAGE_RETRIES = 3;
+const retryDelay = (attempt: number) => 1000 * 2 ** attempt + Math.random() * 500;
 
 const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
 
@@ -121,6 +132,11 @@ export class SmogonClient {
   private pendingSearches = 0;
   private responseUrls = new WeakMap<Response, string>();
   private csrfToken: string | null = null;
+  private cookiePrefix = "xf_";
+  /** Cambia en cada login: evita re-loguear dos veces por la misma sesión vencida */
+  private session = 0;
+  /** Cómo pide búsquedas el foro (se detecta del formulario; XenForo 2.3 usa GET) */
+  private searchMethod: "get" | "post" | null = null;
   private pageSlot = limiter(PAGE_CONCURRENCY);
 
   /** Cantidad de búsquedas esperando/en curso en esta cuenta (para que el pool elija la más libre) */
@@ -193,44 +209,81 @@ export class SmogonClient {
     return res;
   }
 
-  /** GET de una página, con a lo sumo PAGE_CONCURRENCY por cuenta y un reintento ante 429/503. */
-  private getHtml(url: string): Promise<string> {
-    return this.pageSlot(async () => {
-      for (let attempt = 0; ; attempt++) {
-        const res = await this.request(url);
-        if (res.ok) {
-          const html = await res.text();
-          this.rememberToken(html);
-          return html;
-        }
-        await res.body?.cancel();
-        if (attempt === 0 && (res.status === 429 || res.status === 503)) {
-          await sleep(1000);
-          continue;
-        }
-        throw new Error(`Smogon respondió HTTP ${res.status}`);
+  /**
+   * GET de una página, con a lo sumo PAGE_CONCURRENCY por cuenta. Reintenta ante
+   * errores temporales (429/5xx/red) con espera creciente, y si la sesión venció
+   * (Smogon responde 403 con su pantalla de login) vuelve a loguearse una vez.
+   */
+  private async getHtml(url: string, { requireLogin = true } = {}): Promise<string> {
+    let relogged = false;
+    for (let attempt = 0; ; attempt++) {
+      const session = this.session;
+      let status = 0;
+      let html: string | null = null;
+      try {
+        [status, html] = await this.pageSlot(async () => {
+          const res = await this.request(url);
+          if (res.ok || res.status === 403) return [res.status, await res.text()] as const;
+          await res.body?.cancel();
+          return [res.status, null] as const;
+        });
+      } catch (error) {
+        if (attempt >= PAGE_RETRIES) throw error; // red caída o timeout
+        await sleep(retryDelay(attempt));
+        continue;
       }
-    });
+      if (html !== null && status === 403 && LOGGED_OUT_RE.test(html)) {
+        if (!requireLogin || relogged) throw new Error("Smogon pidió iniciar sesión para ver la página");
+        relogged = true;
+        // Si otro pedido ya renovó la sesión mientras tanto, alcanza con reintentar
+        if (this.session === session) this.loggedIn = false;
+        await this.ensureLogin();
+        attempt--;
+        continue;
+      }
+      if (html !== null && status !== 403) {
+        this.rememberPage(html);
+        return html;
+      }
+      if (attempt < PAGE_RETRIES && (status === 429 || status >= 500)) {
+        await sleep(retryDelay(attempt));
+        continue;
+      }
+      throw new Error(`Smogon respondió HTTP ${status}`);
+    }
   }
 
-  /** Toda página de XenForo trae el token CSRF vigente: se guarda para no pedir el formulario en cada búsqueda. */
-  private rememberToken(html: string) {
+  /**
+   * Toda página de XenForo trae el token CSRF vigente (si el foro lo usa), el
+   * prefijo de sus cookies y el formulario de búsqueda: se guardan para no pedir
+   * el formulario en cada búsqueda.
+   */
+  private rememberPage(html: string) {
     const token = html.match(TOKEN_RE)?.[1];
     if (token) this.csrfToken = token;
+    const prefix = html.match(COOKIE_PREFIX_RE)?.[1];
+    if (prefix) this.cookiePrefix = prefix;
+    const form = html.match(SEARCH_FORM_RE)?.[0];
+    if (form) this.searchMethod = /\bmethod="?post/i.test(form) ? "post" : "get";
+  }
+
+  /** Falla con un mensaje útil si la página no es la que se esperaba (anti-bot de Cloudflare, etc.). */
+  private unexpectedPage(html: string, what: string): never {
+    if (/just a moment|challenge-platform|cf-chl|turnstile|been blocked|attention required/i.test(html)) {
+      throw new Error("Cloudflare está bloqueando el acceso a Smogon desde este servidor (anti-bot)");
+    }
+    // Incluir el inicio de la página en el error para diagnosticar en producción
+    const snippet = html.slice(0, 180).replace(/\s+/g, " ").trim();
+    log("error", "smogon-unexpected-page", { what, page: html.slice(0, 500) });
+    throw new Error(`Smogon devolvió una página inesperada (${what}): "${snippet}"`);
   }
 
   private extractToken(html: string): string {
-    const m = html.match(TOKEN_RE);
-    if (!m) {
-      if (/just a moment|challenge-platform|cf-chl|turnstile|been blocked|attention required/i.test(html)) {
-        throw new Error("Cloudflare está bloqueando el acceso a Smogon desde este servidor (anti-bot)");
-      }
-      // Incluir el inicio de la página en el error para diagnosticar en producción
-      const snippet = html.slice(0, 180).replace(/\s+/g, " ").trim();
-      log("error", "smogon-no-token", { page: html.slice(0, 500) });
-      throw new Error(`Smogon devolvió una página inesperada: "${snippet}"`);
-    }
-    return m[1];
+    return html.match(TOKEN_RE)?.[1] ?? this.unexpectedPage(html, "sin token CSRF");
+  }
+
+  private hasSessionCookie(): boolean {
+    return this.cookies.has(`${this.cookiePrefix}user`) || this.cookies.has(`${this.cookiePrefix}session`);
   }
 
   async ensureLogin(): Promise<void> {
@@ -241,22 +294,31 @@ export class SmogonClient {
   }
 
   private async login(): Promise<void> {
-    const loginPage = await this.getHtml(`${BASE}/login/`);
-    const token = this.extractToken(loginPage);
+    // Sesión nueva: las cookies viejas (vencidas) podrían confundir al foro
+    this.cookies.clear();
+    this.csrfToken = null;
+    const loginPage = await this.getHtml(`${BASE}/login/`, { requireLogin: false });
+    if (!/name="?password/i.test(loginPage)) this.unexpectedPage(loginPage, "sin formulario de login");
+    // Smogon dejó de mandar token CSRF en el login (XenForo 2.3): se envía solo si está
+    const token = loginPage.match(TOKEN_RE)?.[1];
     const body = new URLSearchParams({
       login: this.user,
       password: this.pass,
       remember: "1",
-      _xfToken: token,
+      ...(token ? { _xfToken: token } : {}),
     });
-    await this.request(`${BASE}/login/login`, {
+    const res = await this.request(`${BASE}/login/login`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: body.toString(),
     });
-    if (!this.cookies.has("xf_user") && !this.cookies.has("xf_session")) {
-      throw new Error("Login en Smogon falló: revisá SMOGON_USER / SMOGON_PASS en .env");
+    const html = await res.text();
+    if (LOGIN_ERROR_RE.test(html) || !this.hasSessionCookie()) {
+      log("error", "smogon-login", { user: this.user, status: res.status, cookies: [...this.cookies.keys()] });
+      throw new Error("Login en Smogon falló: revisá las cuentas de SMOGON_ACCOUNTS");
     }
+    this.rememberPage(html);
+    this.session++;
     this.loggedIn = true;
   }
 
@@ -276,51 +338,87 @@ export class SmogonClient {
     await this.ensureLogin();
 
     let renewedToken = false;
+    let relogged = false;
+    let failures = 0;
     for (let attempt = 0; attempt < 4; attempt++) {
       // Espaciar búsquedas para no chocar con el anti-flood
       const since = Date.now() - this.lastSearchAt;
       if (since < 11000) await sleep(11000 - since);
 
-      // El token de cualquier página ya leída sirve; el formulario solo hace falta la primera vez
-      const cachedToken = this.csrfToken;
-      const token = cachedToken ?? this.extractToken(await this.getHtml(`${BASE}/search/?type=post`));
-      const body = new URLSearchParams({
-        _xfToken: token,
+      const params = new URLSearchParams({
         keywords: opts.keywords ?? "",
         "c[users]": opts.users ?? "",
         "c[newer_than]": opts.newerThan ?? "",
         "c[older_than]": opts.olderThan ?? "",
         order: "date",
       });
-      if (opts.titleOnly) body.set("c[title_only]", "1");
-      if (opts.threadId) body.set("c[thread]", String(opts.threadId));
+      if (opts.titleOnly) params.set("c[title_only]", "1");
+      if (opts.threadId) params.set("c[thread]", String(opts.threadId));
 
+      // XenForo 2.3 (Smogon hoy) busca por GET sin token; el POST con token
+      // queda para foros 2.2 o si el GET es rechazado por seguridad
+      const usePost = this.searchMethod === "post";
+      const cachedToken = usePost ? this.csrfToken : null;
       const previousSearchAt = this.lastSearchAt;
       this.lastSearchAt = Date.now();
-      const res = await this.request(`${BASE}/search/search?type=post`, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: body.toString(),
-      });
-      const html = await res.text();
-      // Token vencido: XenForo rechaza sin buscar (no cuenta para el anti-flood).
-      // Se pide uno nuevo con el formulario y se reintenta enseguida, una sola vez.
-      if (cachedToken && !renewedToken && SECURITY_ERROR_RE.test(html)) {
+      let res: Response;
+      let html: string;
+      try {
+        if (usePost) {
+          // El token de cualquier página ya leída sirve; el formulario solo hace falta la primera vez
+          const token = cachedToken ?? this.extractToken(await this.getHtml(`${BASE}/search/?type=post`));
+          params.set("_xfToken", token);
+          res = await this.request(`${BASE}/search/search?type=post`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: params.toString(),
+          });
+        } else {
+          res = await this.request(`${BASE}/search/search?type=post&${params}`);
+        }
+        html = await res.text();
+      } catch (error) {
+        // Red caída o timeout (incluido el relay): se reintenta con la misma cola
+        if (++failures > 2) throw error;
+        await sleep(retryDelay(failures));
+        continue;
+      }
+
+      if (SECURITY_ERROR_RE.test(html) && !renewedToken) {
+        // Token vencido o el foro volvió a pedir POST: XenForo rechaza sin buscar
+        // (no cuenta para el anti-flood). Se reintenta enseguida, una sola vez.
         this.csrfToken = null;
+        if (!usePost) this.searchMethod = "post";
         this.lastSearchAt = previousSearchAt;
         renewedToken = true;
         attempt--;
         continue;
       }
+      if (res.status === 403 && LOGGED_OUT_RE.test(html) && !relogged) {
+        // Sesión vencida: se loguea de nuevo y se repite la búsqueda
+        relogged = true;
+        this.loggedIn = false;
+        await this.ensureLogin();
+        this.lastSearchAt = previousSearchAt;
+        attempt--;
+        continue;
+      }
+      if (res.status === 429 || res.status >= 500) {
+        if (++failures > 2) throw new Error(`Smogon respondió HTTP ${res.status}`);
+        await sleep(retryDelay(failures));
+        continue;
+      }
       if (!res.ok) throw new Error(`Smogon respondió HTTP ${res.status}`);
-      this.rememberToken(html);
+      this.rememberPage(html);
 
       if (/must wait|debe esperar|wait at least/i.test(html)) {
         await sleep(12000);
         continue;
       }
-      if (/no results|ningún resultado/i.test(html) && !html.includes("contentRow-title")) {
-        return [];
+      if (!html.includes("contentRow-title")) {
+        if (/no results|ningún resultado|no se encontraron/i.test(html)) return [];
+        // Ni resultados ni "sin resultados": página rara (login, anti-bot, error)
+        this.unexpectedPage(html, "búsqueda");
       }
       return this.searchResultPages(html, this.responseUrls.get(res)!, opts.maxPages ?? 20);
     }

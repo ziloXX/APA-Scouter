@@ -16,6 +16,7 @@ export function createReplayStore(signal: { cancelled: boolean }, onFailure: () 
   const urlById = new Map<string, string>();
   const parsed = new WeakMap<ReplayJson, ParsedReplay>();
   const slot = limiter(SHOWDOWN_CONCURRENCY);
+  let failures = 0;
 
   const download = (slug: string) =>
     slot(async () => {
@@ -23,6 +24,7 @@ export function createReplayStore(signal: { cancelled: boolean }, onFailure: () 
       try {
         return await fetchReplay(slug);
       } catch {
+        failures++;
         onFailure(); // replay sin bajar: el scout queda incompleto
         return null;
       }
@@ -37,6 +39,11 @@ export function createReplayStore(signal: { cancelled: boolean }, onFailure: () 
     },
 
     has: (slug: string) => downloads.has(slug),
+
+    /** Replays que no se pudieron bajar ni después de los reintentos */
+    get failures() {
+      return failures;
+    },
 
     async get(slug: string): Promise<ReplayJson | null> {
       if (!downloads.has(slug)) downloads.set(slug, download(slug));
