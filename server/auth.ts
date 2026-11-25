@@ -14,6 +14,8 @@ import {
 /**
  * Cuentas del Scouter: login con Discord (OAuth2 authorization code), sesiones
  * en cookie HttpOnly guardadas como hash en la DB, aprobación manual por admins.
+ * La extensión APACalc no tiene la cookie: lee el banco de equipos con una clave
+ * propia de la cuenta (también como hash), que se corta al bloquearla.
  *
  * Variables de entorno: DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, PUBLIC_URL
  * (origen público, p. ej. https://apa-scouter.onrender.com), ADMIN_DISCORD_IDS
@@ -67,6 +69,11 @@ const STATE_MS = 10 * 60 * 1000;
 const SESSION_CACHE_MS = 60 * 1000;
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** Única ruta que acepta la clave de APACalc (Authorization: Bearer) en lugar de la cookie de sesión. */
+const BANK_PREFIX = "/api/bank/";
+/** La página del Scouter crea aquí la clave y se la pasa a la extensión (ver src/lib/calcLink.ts). */
+const CALC_TOKEN_PATH = "/api/calc/token";
 
 /** Cuenta aprobada que hizo cada request que pasó el gate (para atribuir scouts y limitar por usuario). */
 const requestAccounts = new WeakMap<IncomingMessage, Account>();
@@ -151,6 +158,30 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
     if (sessionCache.size > 5000) sessionCache.clear(); // higiene de memoria
     sessionCache.set(tokenHash, { account, until: Date.now() + SESSION_CACHE_MS });
     return { account, tokenHash };
+  }
+
+  /** Cuenta dueña de la clave de APACalc del pedido; comparte el cache (y su vaciado) con las sesiones. */
+  async function calcTokenAccount(req: IncomingMessage): Promise<Account | null> {
+    const token = /^Bearer ([\w-]{20,200})$/.exec(req.headers.authorization ?? "")?.[1];
+    if (!token) return null;
+    const key = `calc:${sha256(token)}`;
+    const cached = sessionCache.get(key);
+    if (cached && cached.until > Date.now()) return cached.account;
+    const account = await (await getDb()).getCalcTokenAccount(key.slice("calc:".length));
+    if (sessionCache.size > 5000) sessionCache.clear();
+    sessionCache.set(key, { account, until: Date.now() + SESSION_CACHE_MS });
+    return account;
+  }
+
+  /** Clave nueva para la extensión, solo pedida desde la página del Scouter con la sesión iniciada. */
+  async function createCalcToken(req: IncomingMessage, res: ServerResponse, account: Account) {
+    await readJson(req, 1024);
+    if (!sameOrigin(req)) return json(res, 403, { error: "Origen no permitido" });
+    const token = randomBytes(32).toString("base64url");
+    await (await getDb()).createCalcToken(sha256(token), account.id);
+    // Puede haber borrado la clave más vieja de la cuenta: que no siga valiendo desde el cache
+    for (const key of sessionCache.keys()) if (key.startsWith("calc:")) sessionCache.delete(key);
+    return json(res, 200, { token });
   }
 
   /**
@@ -275,8 +306,9 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
   }
 
   /**
-   * Atiende /auth/*, /api/me y /api/admin/*, y protege el resto de /api/* y
-   * /showdown-replays/*. Devuelve true si ya respondió; false para seguir.
+   * Atiende /auth/*, /api/me, /api/admin/* y /api/calc/token, y protege el resto de
+   * /api/* y /showdown-replays/*. /api/bank/* acepta además la clave de APACalc.
+   * Devuelve true si ya respondió; false para seguir.
    */
   return async function authGate(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const path = (req.url ?? "/").split("?")[0];
@@ -298,6 +330,11 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
           await json(res, 404, { error: "Login desactivado" });
           return true;
         }
+        if (path === CALC_TOKEN_PATH) {
+          // Sin login el banco ya está abierto: cualquier clave sirve para probar la extensión en local
+          await json(res, 200, { token: "auth-disabled-local-token" });
+          return true;
+        }
         return false;
       }
 
@@ -316,7 +353,9 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
         return true;
       }
 
-      const { account, tokenHash } = await currentSession(req);
+      const session = await currentSession(req);
+      const { tokenHash } = session;
+      const account = session.account ?? (path.startsWith(BANK_PREFIX) ? await calcTokenAccount(req) : null);
 
       if (path === "/auth/logout") {
         await readJson(req, 1024);
@@ -379,6 +418,10 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
           return true;
         }
         await json(res, 404, { error: "Endpoint desconocido" });
+        return true;
+      }
+      if (path === CALC_TOKEN_PATH) {
+        await createCalcToken(req, res, account);
         return true;
       }
       requestAccounts.set(req, account);

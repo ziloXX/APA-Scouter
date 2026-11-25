@@ -19,9 +19,15 @@ export function lazyDb(connect: () => Promise<ScouterDb> = openDb): () => Promis
 /**
  * Endpoints de la base de datos del scouter, montados en /api/db/*.
  * SQLite corre en el server: el navegador solo intercambia JSON.
+ * onReplaysSaved avisa qué tier cambió (sin tier: todas) para rearmar el banco de APACalc.
  */
-export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect.NextHandleFunction {
+export function createDbApi(
+  connect: () => Promise<ScouterDb> = openDb,
+  onReplaysSaved: (format?: string) => void = () => {},
+): Connect.NextHandleFunction {
   const getDb = lazyDb(connect);
+  const savedFormats = (format: string, replays: Array<{ format: string }> = []) =>
+    new Set([format, ...replays.map((r) => r.format)]).forEach((f) => onReplaysSaved(f));
 
   return async (req, res: ServerResponse) => {
     try {
@@ -86,6 +92,7 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
           await d.addAlts(body.alts ?? []);
           if (body.coverage) await d.addSmogonCoverage(body.smogonId, body.format, body.coverage);
           if (body.coverage && body.refresh) await d.saveScoutRefresh(body.smogonId, body.format, body.refresh);
+          savedFormats(body.format, body.replays);
           return json(res, 200, { ok: true });
         }
         case "/livetour-coverage": {
@@ -94,6 +101,7 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
         case "/livetour-save": {
           await d.upsertReplays(body.replays ?? []);
           if (body.coverage) await d.addLivetourCoverage(body.format, body.coverage);
+          savedFormats(body.format, body.replays);
           return json(res, 200, { ok: true });
         }
         case "/forget": {
@@ -102,6 +110,7 @@ export function createDbApi(connect: () => Promise<ScouterDb> = openDb): Connect
           if (account && !account.isAdmin) return json(res, 403, { error: "Solo para admins" });
           if (!body.smogonId) return json(res, 400, { error: "smogonId requerido" });
           await d.forgetUser(String(body.smogonId));
+          onReplaysSaved(); // cambian los torneos de las replays de todas sus tiers
           return json(res, 200, { ok: true });
         }
         case "/shared": {

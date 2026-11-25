@@ -20,6 +20,8 @@ De cada replay lee el registro de la batalla y arma el equipo del rival con lo q
 
 Lo que encuentra queda guardado. La próxima vez que alguien busque al mismo rival, el Scouter solo revisa lo nuevo desde la última búsqueda, así que repetir un scout es mucho más rápido que el primero.
 
+Los equipos guardados también llegan a APACalc, la extensión de Showdown: durante una partida, si el rival muestra un equipo que ya está en el Scouter, aparece en su banco de equipos junto al Replay Bank. Para vincularla basta con abrir el Scouter con la sesión iniciada y la extensión instalada; la página le pasa una clave de la cuenta que solo sirve para leer ese banco (`GET /api/bank/<tier>`). Un scout nuevo se ve en la partida siguiente.
+
 Para entrar hace falta una cuenta de Discord. Las cuentas nuevas quedan en espera hasta que un admin las aprueba desde el panel de admin. Ahí también se dan o quitan permisos. Cada scout guardado registra quién lo hizo.
 
 ## Cómo está hecho

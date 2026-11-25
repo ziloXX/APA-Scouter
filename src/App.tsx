@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ScoutForm } from "./components/ScoutForm";
 import { SmogonForm } from "./components/SmogonForm";
 import { ScoutingScreen } from "./components/ScoutingScreen";
@@ -10,6 +11,7 @@ import { Logo } from "./components/Logo";
 import { useAccount } from "./hooks/useAccount";
 import { useAdminRoute } from "./hooks/useAdminRoute";
 import { useScoutRunner } from "./hooks/useScoutRunner";
+import { listenForCalcLink } from "./lib/calcLink";
 
 const INCOMPLETE_WARNING =
   "Una parte de la búsqueda tuvo problemas. Estos resultados pueden estar incompletos; reintentá el scout.";
@@ -18,6 +20,8 @@ export default function App() {
   const account = useAccount();
   const admin = useAdminRoute();
   const scout = useScoutRunner(account.canUse);
+  // Con la cuenta aprobada, APACalc (si está instalada) puede pedir su clave para leer el banco de equipos
+  useEffect(() => (account.canUse ? listenForCalcLink() : undefined), [account.canUse]);
 
   if (account.loading)
     return (
