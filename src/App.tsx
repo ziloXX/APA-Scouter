@@ -95,9 +95,14 @@ export default function App() {
             refreshing={scout.refreshing}
             mode={scout.mode}
             warning={
-              scout.mode === "smogon" && scout.smogonLog.some((entry) => entry.kind === "warn")
-                ? INCOMPLETE_WARNING
-                : undefined
+              scout.mode !== "smogon"
+                ? undefined
+                : scout.smogonLog.some((entry) => entry.kind === "warn")
+                  ? INCOMPLETE_WARNING
+                  : scout.smogonLog
+                      .filter((entry) => entry.kind === "notice")
+                      .map((entry) => entry.text)
+                      .join(" ") || undefined
             }
             onNewScout={scout.newScout}
           />
