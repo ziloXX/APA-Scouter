@@ -95,6 +95,82 @@ function lastPageNumber(root: HTMLElement): number {
   return last;
 }
 
+/**
+ * Posts de una página de thread. El selector clásico de XenForo va primero; los
+ * demás cubren variantes del front-end propio de Smogon (otra etiqueta u otra
+ * clase para el mismo post). Se descartan los anidados para no duplicar.
+ */
+const POST_SELECTORS = [
+  "article.message--post",
+  ".message--post",
+  '[data-content^="post-"]',
+  "[id^=js-post-]",
+  "[id^=post-]",
+];
+function findPosts(root: HTMLElement): HTMLElement[] {
+  for (const selector of POST_SELECTORS) {
+    const found = root.querySelectorAll(selector).filter((el) => postBody(el));
+    const outer = found.filter((el) => !found.some((other) => other !== el && isInside(el, other)));
+    if (outer.length > 0) return outer;
+  }
+  return [];
+}
+function isInside(el: HTMLElement, ancestor: HTMLElement): boolean {
+  for (let p = el.parentNode; p; p = p.parentNode) if (p === ancestor) return true;
+  return false;
+}
+function postBody(post: HTMLElement): HTMLElement | null {
+  return post.querySelector(".bbWrapper") ?? post.querySelector(".message-body") ?? post.querySelector(".message-content");
+}
+function postIdOf(post: HTMLElement): number | null {
+  const raw = post.getAttribute("data-content") ?? post.getAttribute("id") ?? "";
+  return Number(raw.match(/post-(\d+)/)?.[1]) || null;
+}
+
+let emptyPageLogs = 0;
+let emptyPageWindow = 0;
+/**
+ * Diagnóstico de una página de thread/post sin posts reconocibles: qué página
+ * llegó en realidad (título, h1, aviso) y qué estructura tiene, para adaptar los
+ * selectores sin poder ver el foro logueado. A lo sumo 3 por minuto.
+ */
+function logEmptyPage(html: string, what: string) {
+  const now = Date.now();
+  if (now - emptyPageWindow > 60_000) {
+    emptyPageWindow = now;
+    emptyPageLogs = 0;
+  }
+  if (++emptyPageLogs > 3) return;
+  const root = parse(html);
+  for (const s of root.querySelectorAll("script, style, svg, noscript, .notices, .p-breadcrumbs, #adholder")) s.remove();
+  const count = (items: string[]) => {
+    const counts = new Map<string, number>();
+    for (const item of items) counts.set(item, (counts.get(item) ?? 0) + 1);
+    return [...counts]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 25)
+      .map(([k, n]) => `${k}:${n}`);
+  };
+  const all = root.querySelectorAll("*");
+  const content = root.querySelector(".p-body-pageContent") ?? root.querySelector("main") ?? root.querySelector("body");
+  log("error", "smogon-empty-page", {
+    what,
+    length: html.length,
+    title: html.match(/<title>([^<]*)/i)?.[1]?.trim(),
+    h1: root.querySelector("h1")?.text.replace(/\s+/g, " ").trim().slice(0, 150),
+    message: pageMessage(html),
+    loggedOut: LOGGED_OUT_RE.test(html),
+    customTags: count(all.map((el) => el.rawTagName?.toLowerCase() ?? "").filter((t) => t.includes("-"))),
+    postish: count(
+      all.flatMap((el) =>
+        (el.getAttribute("class") ?? "").split(/\s+/).filter((c) => /message|post|bbwrapper|article|content/i.test(c)),
+      ),
+    ),
+    dataAttrs: count(all.flatMap((el) => Object.keys(el.attributes).filter((a) => a.startsWith("data-")))),
+    sample: content?.innerHTML.replace(/\s+/g, " ").trim().slice(0, 2500),
+  });
+}
+
 /** Una página de un thread: título, último número de página y posts (sin citas). */
 export function parseThreadPage(html: string, threadId: number, page: number) {
   const root = parse(html);
@@ -104,14 +180,17 @@ export function parseThreadPage(html: string, threadId: number, page: number) {
     for (const label of h1.querySelectorAll(".label, .label-append")) label.remove();
     title = h1.text.trim();
   }
-  const articles = root.querySelectorAll("article.message--post");
-  if (articles.length === 0) throw new Error(`Smogon devolvió una página vacía del thread ${threadId}: ${page}`);
+  const articles = findPosts(root);
+  if (articles.length === 0) {
+    logEmptyPage(html, `thread ${threadId}: ${page}`);
+    throw new Error(`Smogon devolvió una página vacía del thread ${threadId}: ${page}`);
+  }
   const posts: ThreadPost[] = articles.map((a) => {
-    const wrapper = a.querySelector(".bbWrapper");
+    const wrapper = postBody(a);
     if (wrapper) for (const s of wrapper.querySelectorAll("script, style, blockquote, .bbCodeBlock--quote")) s.remove();
     return {
-      author: a.getAttribute("data-author") ?? "",
-      postId: Number(a.getAttribute("data-content")?.replace("post-", "")) || null,
+      author: a.getAttribute("data-author") ?? a.querySelector(".username")?.text.trim() ?? "",
+      postId: postIdOf(a),
       page,
       text: wrapper?.structuredText ?? "",
       evidenceText: evidenceText(wrapper?.innerHTML ?? ""),
@@ -526,11 +605,11 @@ export class SmogonClient {
     const root = parse(html);
     const postId = postUrl.match(/post-(\d+)/)?.[1];
     let article: HTMLElement | null = null;
-    if (postId) {
-      article = root.querySelector(`article[data-content="post-${postId}"]`);
-    }
-    article ??= root.querySelector("article.message--post");
-    const wrapper = article?.querySelector(".bbWrapper");
+    const posts = findPosts(root);
+    if (postId) article = posts.find((post) => String(postIdOf(post)) === postId) ?? null;
+    article ??= posts[0] ?? null;
+    if (!article) logEmptyPage(html, `post ${postUrl}`);
+    const wrapper = article ? postBody(article) : null;
     if (wrapper) for (const s of wrapper.querySelectorAll("script, style")) s.remove();
     return {
       text: wrapper?.structuredText ?? "",
