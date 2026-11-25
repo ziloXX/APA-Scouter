@@ -1,6 +1,6 @@
 import type { Connect } from "vite";
 import type { ServerResponse } from "node:http";
-import { SmogonClient } from "./smogon";
+import { SmogonClient, UnknownSmogonUserError } from "./smogon";
 import { HttpError, json, readJson, positiveInteger } from "./http";
 import { ttlCache } from "./ttlCache";
 import { log } from "./log";
@@ -61,8 +61,14 @@ export function createSmogonApi(accounts: SmogonAccount[]): Connect.NextHandleFu
             titleOnly: body.titleOnly === true,
             maxPages: body.maxPages,
           };
-          const hits = await smallCache(`search:${JSON.stringify(opts)}`, () => pickForSearch().searchPosts(opts));
-          return json(res, 200, { hits });
+          try {
+            const hits = await smallCache(`search:${JSON.stringify(opts)}`, () => pickForSearch().searchPosts(opts));
+            return json(res, 200, { hits });
+          } catch (e) {
+            // Nombre mal escrito o inexistente: no hay posts, pero no es una falla del scouter
+            if (e instanceof UnknownSmogonUserError) return json(res, 200, { hits: [], unknownUser: e.username });
+            throw e;
+          }
         }
         case "/post": {
           if (typeof body.url !== "string" || !body.url.startsWith("https://www.smogon.com/forums/")) {

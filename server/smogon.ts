@@ -60,6 +60,16 @@ const TOKEN_RE = /name="_xfToken"\s+value="([^"]+)"/;
 const COOKIE_PREFIX_RE = /data-cookie-prefix="([^"]*)"/;
 /** Formulario de búsqueda: XenForo 2.3 lo manda por GET y sin token; 2.2, por POST con token */
 const SEARCH_FORM_RE = /<form\b[^>]*\baction="[^"]*\/search\/search"[^>]*>/i;
+/** Búsqueda por un usuario que el foro no conoce (Smogon responde 400) */
+const UNKNOWN_MEMBER_RE = /members could not be found|no se encontraron los siguientes miembros/i;
+
+/** El nombre de usuario pedido no existe en el foro: no es una falla, no hay posts que buscar. */
+export class UnknownSmogonUserError extends Error {
+  constructor(public username: string) {
+    super(`Smogon no tiene ningún usuario llamado "${username}"`);
+  }
+}
+
 /** Página de "tenés que iniciar sesión" (Smogon la sirve con 403 a los invitados) */
 const LOGGED_OUT_RE = /you aren't logged in|you must be logged-in|debes iniciar sesi[oó]n|class=["']?login-form/i;
 /** Respuestas de login fallido de XenForo */
@@ -526,7 +536,11 @@ export class SmogonClient {
         await sleep(retryDelay(failures));
         continue;
       }
-      if (!res.ok) throw new Error(`Smogon respondió HTTP ${res.status}`);
+      if (res.status === 400 && UNKNOWN_MEMBER_RE.test(html)) throw new UnknownSmogonUserError(opts.users ?? "");
+      if (!res.ok) {
+        const message = pageMessage(html);
+        throw new Error(`Smogon respondió HTTP ${res.status}${message ? `: ${message}` : ""}`);
+      }
       this.rememberPage(html);
 
       if (/must wait|debe esperar|wait at least/i.test(html)) {

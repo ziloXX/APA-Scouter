@@ -102,11 +102,19 @@ async function findOwnPosts(run: ScoutRun): Promise<UserPost[]> {
   for (const gap of run.gaps) {
     if (run.signal.cancelled) return [];
     try {
-      const result = await smogonApi<{ hits: SearchHit[] }>("/search-posts", {
+      const result = await smogonApi<{ hits: SearchHit[]; unknownUser?: string }>("/search-posts", {
         keywords: run.format,
         users: params.smogonUser,
         ...run.searchWindow(gap),
       });
+      if (result.unknownUser !== undefined) {
+        // Ninguna otra ventana va a encontrarlo: se sigue con menciones y replays públicas
+        log({
+          text: `Smogon no tiene ningún usuario llamado "${params.smogonUser}". Revisá el nombre exacto en el foro (puede llevar espacios, por ejemplo); sin eso no se ven sus propios posts.`,
+          kind: "notice",
+        });
+        break;
+      }
       run.rememberHits(result.hits);
       hits.push(...result.hits.filter(run.isNewHit));
     } catch (error) {
