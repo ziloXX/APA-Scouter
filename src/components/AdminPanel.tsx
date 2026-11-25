@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AdminAction, PublicAccount } from "../lib/account";
-import { StorageCard } from "./StorageCard";
 
 interface Props {
   me: PublicAccount;
@@ -136,7 +135,6 @@ export function AdminPanel({ me, onPendingChange }: Props) {
           })}
         </>
       )}
-      <StorageCard />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import { replayProxy, parseAccounts } from "./server/replayProxy";
 import { createSmogonApi } from "./server/api";
 import { createDbApi, lazyDb } from "./server/dbApi";
+import { createBankApi } from "./server/bankApi";
 import { createAuth, readAuthConfig } from "./server/auth";
 import { createClientErrorApi } from "./server/clientErrors";
 
@@ -11,7 +12,8 @@ export default defineConfig(({ mode }) => {
   const getDb = lazyDb();
   const authGate = createAuth(readAuthConfig(env), getDb);
   const smogonApi = createSmogonApi(parseAccounts(env));
-  const dbApi = createDbApi(getDb);
+  const bankApi = createBankApi(getDb);
+  const dbApi = createDbApi(getDb, bankApi.invalidate);
 
   // El mismo login y control de acceso que el server de producción
   const auth: Connect.NextHandleFunction = (req, res, next) => {
@@ -24,6 +26,7 @@ export default defineConfig(({ mode }) => {
     middlewares.use("/showdown-replays", replayProxy);
     middlewares.use("/api/smogon", smogonApi);
     middlewares.use("/api/db", dbApi);
+    middlewares.use("/api/bank", bankApi.handler);
     middlewares.use("/api/client-error", createClientErrorApi());
   };
 

@@ -8,7 +8,8 @@ import { createReplayStore } from "./replays";
 
 export interface SmogonLogEntry {
   text: string;
-  kind: "phase" | "info" | "warn";
+  /** warn = falló algo y el scout puede estar incompleto; notice = aviso para el usuario que no es una falla */
+  kind: "phase" | "info" | "warn" | "notice";
 }
 
 export type Log = (entry: SmogonLogEntry) => void;

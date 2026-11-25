@@ -29,25 +29,3 @@ export interface MeResponse {
 export type AdminAction = "approve" | "block" | "make-admin" | "remove-admin";
 
 export const ADMIN_ACTIONS: readonly AdminAction[] = ["approve", "block", "make-admin", "remove-admin"];
-
-/** Lo que borraría (o borró) una purga de scouts sin uso. */
-export interface PurgeSummary {
-  cutoff: number;
-  scouts: number;
-  scoutReplays: number;
-  sharedScouts: number;
-  derivedAlts: number;
-  replays: number;
-  threadPosts: number;
-  /** Bytes aproximados del contenido que se libera */
-  approxBytes: number;
-}
-
-/** GET /api/admin/storage */
-export interface StorageReport {
-  /** Bytes en uso de la base (null si el proveedor no lo informa) */
-  usedBytes: number | null;
-  limitBytes: number;
-  months: number;
-  preview: PurgeSummary;
-}

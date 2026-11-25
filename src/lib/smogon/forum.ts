@@ -36,6 +36,8 @@ interface ScannedThread {
 
 const DAY_MS = 86400000;
 
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 /**
  * Fases de Smogon sobre los rangos sin scoutear: posts propios (fase 1),
  * reconstrucción de sus torneos (fase 3) y de los torneos donde solo perdió
@@ -65,27 +67,30 @@ export async function scanForum(run: ScoutRun): Promise<void> {
   await resolveIdentities(run, scanned, changedSeries);
 }
 
-/** Búsquedas de "nombre" en todo el foro: los pairings lo mencionan aunque nunca haya posteado. */
+/**
+ * Búsquedas de "nombre" en todo el foro: los pairings lo mencionan aunque nunca
+ * haya posteado. Van en paralelo: el server las reparte entre su pool de cuentas
+ * (cada cuenta espera ~11 s de anti-flood entre búsquedas).
+ */
 async function searchMentions(run: ScoutRun): Promise<SearchHit[]> {
   const out: SearchHit[] = [];
-  for (const gap of run.gaps) {
-    for (const name of [run.params.smogonUser, ...run.params.alts]) {
-      if (run.signal.cancelled) return out;
-      try {
-        // Los pairings se postean AL INICIO de la ronda, que puede ser previo al
-        // rango pedido: se busca desde 30 días antes (las replays igual se filtran)
-        const { hits } = await smogonApi<{ hits: SearchHit[] }>("/search-posts", {
-          keywords: `"${name}"`,
-          ...run.searchWindow(gap, 30),
-        });
-        run.rememberHits(hits);
-        out.push(...hits.filter(run.isNewHit));
-      } catch {
-        run.incomplete = true;
-        run.log({ text: "La búsqueda de menciones tuvo problemas", kind: "warn" });
-      }
+  const queries = run.gaps.flatMap((gap) => [run.params.smogonUser, ...run.params.alts].map((name) => ({ gap, name })));
+  await mapLimit(queries, 4, async ({ gap, name }) => {
+    if (run.signal.cancelled) return;
+    try {
+      // Los pairings se postean AL INICIO de la ronda, que puede ser previo al
+      // rango pedido: se busca desde 30 días antes (las replays igual se filtran)
+      const { hits } = await smogonApi<{ hits: SearchHit[] }>("/search-posts", {
+        keywords: `"${name}"`,
+        ...run.searchWindow(gap, 30),
+      });
+      run.rememberHits(hits);
+      out.push(...hits.filter(run.isNewHit));
+    } catch (error) {
+      run.incomplete = true;
+      run.log({ text: `La búsqueda de menciones tuvo problemas: ${errorText(error)}`, kind: "warn" });
     }
-  }
+  });
   return out;
 }
 
@@ -97,11 +102,19 @@ async function findOwnPosts(run: ScoutRun): Promise<UserPost[]> {
   for (const gap of run.gaps) {
     if (run.signal.cancelled) return [];
     try {
-      const result = await smogonApi<{ hits: SearchHit[] }>("/search-posts", {
+      const result = await smogonApi<{ hits: SearchHit[]; unknownUser?: string }>("/search-posts", {
         keywords: run.format,
         users: params.smogonUser,
         ...run.searchWindow(gap),
       });
+      if (result.unknownUser !== undefined) {
+        // Ninguna otra ventana va a encontrarlo: se sigue con menciones y replays públicas
+        log({
+          text: `Smogon no tiene ningún usuario llamado "${params.smogonUser}". Revisá el nombre exacto en el foro (puede llevar espacios, por ejemplo); sin eso no se ven sus propios posts.`,
+          kind: "notice",
+        });
+        break;
+      }
       run.rememberHits(result.hits);
       hits.push(...result.hits.filter(run.isNewHit));
     } catch (error) {
@@ -109,7 +122,7 @@ async function findOwnPosts(run: ScoutRun): Promise<UserPost[]> {
       // dependen de Smogon) pero queda incompleto y no marca cobertura
       run.incomplete = true;
       log({
-        text: `No se pudieron buscar los posts de ${params.smogonUser}: ${error instanceof Error ? error.message : String(error)}`,
+        text: `No se pudieron buscar los posts de ${params.smogonUser}: ${errorText(error)}`,
         kind: "warn",
       });
     }
@@ -119,9 +132,9 @@ async function findOwnPosts(run: ScoutRun): Promise<UserPost[]> {
     if (run.signal.cancelled) return;
     try {
       posts.push({ hit, ...(await smogonApi<{ text: string; replayLinks: string[] }>("/post", { url: hit.postUrl })) });
-    } catch {
+    } catch (error) {
       run.incomplete = true;
-      log({ text: "No se pudo leer un post", kind: "warn" });
+      log({ text: `No se pudo leer un post: ${errorText(error)}`, kind: "warn" });
     }
   });
   if (!run.signal.cancelled) log({ text: `${posts.length} posts encontrados`, kind: "info" });
@@ -165,8 +178,9 @@ async function scanThread(run: ScoutRun, scanned: ScannedThread[], threadId: num
       if (readThrough < fromPage) throw new Error("Paginación del thread no avanzó");
       fromPage = readThrough + 1;
     } while (fromPage <= lastPage && fromPage <= 10000);
-  } catch {
+  } catch (error) {
     run.incomplete = true; // thread no leído: el período no queda cubierto
+    run.log({ text: `No se pudo leer ${title}: ${errorText(error)}`, kind: "warn" });
     return;
   }
   lastPage ||= 1;
@@ -226,9 +240,9 @@ async function scanOwnTournaments(
           threads.set(hit.threadId, hit.title);
         }
       }
-    } catch {
+    } catch (error) {
       run.incomplete = true;
-      log({ text: `No pude listar los threads de ${serie}`, kind: "warn" });
+      log({ text: `No pude listar los threads de ${serie}: ${errorText(error)}`, kind: "warn" });
     }
     for (const [id, title] of threads) entries.set(id, { title, serie });
   });
@@ -261,8 +275,9 @@ async function scanOwnTournaments(
           return;
         }
         changedSeries.add(serie);
-      } catch {
-        run.incomplete = true;
+      } catch (error) {
+        // Sin la consulta liviana se relee entero: si eso anda, no falta nada
+        log({ text: `No se pudo comprobar ${threadId}, se relee entero: ${errorText(error)}`, kind: "info" });
       }
     } else if (!known) changedSeries.add(serie);
     needsFullRead.add(threadId);

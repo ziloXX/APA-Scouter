@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { toId } from "../src/lib/normalize";
 import { addDays, type ScoutRefresh } from "../src/lib/scoutCache";
 import type { AccountStatus } from "../src/lib/account";
-import { createStorage, STORAGE_SCHEMA } from "./storage";
 
 export interface StoredReplay {
   id: string;
@@ -60,6 +59,8 @@ CREATE TABLE IF NOT EXISTS replays (
 );
 CREATE INDEX IF NOT EXISTS replays_p1 ON replays (p1_id, format);
 CREATE INDEX IF NOT EXISTS replays_p2 ON replays (p2_id, format);
+-- Banco de equipos de APACalc: lee todas las replays de una tier (sin índice sería un barrido de la tabla)
+CREATE INDEX IF NOT EXISTS replays_format ON replays (format);
 CREATE TABLE IF NOT EXISTS alts (
   smogon_id TEXT NOT NULL,
   alt_id TEXT NOT NULL,
@@ -86,6 +87,7 @@ CREATE TABLE IF NOT EXISTS scout_replays (
   won INTEGER,
   PRIMARY KEY (smogon_id, format, replay_id)
 );
+CREATE INDEX IF NOT EXISTS scout_replays_format ON scout_replays (format);
 CREATE TABLE IF NOT EXISTS livetour_coverage (
   format TEXT NOT NULL,
   start_n INTEGER NOT NULL,
@@ -144,7 +146,17 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);`;
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
+-- Claves con las que APACalc (la extensión) lee el banco de equipos, guardadas como hash
+CREATE TABLE IF NOT EXISTS calc_tokens (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS calc_tokens_user ON calc_tokens (user_id);`;
+
+/** Claves de APACalc que se conservan por cuenta (una por navegador vinculado); las más viejas se borran. */
+const CALC_TOKENS_PER_USER = 5;
 
 /** Cuenta del Scouter; el id es el id de usuario de Discord. */
 export interface Account {
@@ -254,19 +266,15 @@ export async function openDb() {
     url,
     authToken: process.env.TURSO_AUTH_TOKEN || undefined,
   });
-  await db.executeMultiple(SCHEMA + STORAGE_SCHEMA);
+  await db.executeMultiple(SCHEMA);
   await migrateQualityReset(db);
   // Quién hizo cada scout guardado (id de Discord). SQLite no tiene ADD COLUMN IF NOT EXISTS.
   const sharedColumns = (await db.execute("PRAGMA table_info(shared_scouts)")).rows.map((row) => String(row.name));
   if (!sharedColumns.includes("scouted_by")) await db.execute("ALTER TABLE shared_scouts ADD COLUMN scouted_by TEXT");
-  const storage = createStorage(db);
-  await storage.migrateUsage();
 
   const all = async (sql: string, args: InArgs = []) => (await db.execute({ sql, args })).rows;
 
   return {
-    ...storage,
-
     async upsertReplays(replays: StoredReplay[]) {
       if (replays.length === 0) return;
       await db.batch(
@@ -318,6 +326,17 @@ export async function openDb() {
         out.push(...(await all(`SELECT * FROM replays WHERE id IN (${q})${playerFilter}`, args)));
       }
       return out;
+    },
+
+    /** Todas las replays guardadas de una tier y el torneo de las que salieron de un scout (banco de APACalc). */
+    async getBankRows(format: string) {
+      const [replays, tournaments] = await Promise.all([
+        all(`SELECT id, uploadtime, p1_name, p2_name, p1_id, p2_id, winner_id, data FROM replays WHERE format = ?`, [
+          format,
+        ]),
+        all(`SELECT replay_id, tournament FROM scout_replays WHERE format = ? AND tournament IS NOT NULL`, [format]),
+      ]);
+      return { replays, tournaments };
     },
 
     getAlts: (smogonId: string) => all(`SELECT * FROM alts WHERE smogon_id = ?`, [smogonId]),
@@ -554,7 +573,12 @@ export async function openDb() {
             sql: "UPDATE users SET status = ?, is_admin = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?",
             args: [changes.status, changes.isAdmin ? 1 : 0, reviewerId, Date.now(), id],
           },
-          ...(changes.status === "blocked" ? [{ sql: "DELETE FROM sessions WHERE user_id = ?", args: [id] }] : []),
+          ...(changes.status === "blocked"
+            ? [
+                { sql: "DELETE FROM sessions WHERE user_id = ?", args: [id] },
+                { sql: "DELETE FROM calc_tokens WHERE user_id = ?", args: [id] },
+              ]
+            : []),
         ],
         "write",
       );
@@ -586,6 +610,31 @@ export async function openDb() {
 
     async deleteSession(tokenHash: string) {
       await db.execute({ sql: "DELETE FROM sessions WHERE token_hash = ?", args: [tokenHash] });
+    },
+
+    /** Nueva clave de APACalc; la cuenta conserva solo sus CALC_TOKENS_PER_USER claves más recientes. */
+    async createCalcToken(tokenHash: string, userId: string) {
+      await db.batch(
+        [
+          {
+            sql: "INSERT INTO calc_tokens (token_hash, user_id, created_at) VALUES (?, ?, ?)",
+            args: [tokenHash, userId, Date.now()],
+          },
+          {
+            sql: `DELETE FROM calc_tokens WHERE user_id = ? AND token_hash NOT IN (
+                    SELECT token_hash FROM calc_tokens WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
+            args: [userId, userId, CALC_TOKENS_PER_USER],
+          },
+        ],
+        "write",
+      );
+    },
+
+    async getCalcTokenAccount(tokenHash: string): Promise<Account | null> {
+      const rows = await all(`SELECT u.* FROM calc_tokens c JOIN users u ON u.id = c.user_id WHERE c.token_hash = ?`, [
+        tokenHash,
+      ]);
+      return rows.length ? toAccount(rows[0]) : null;
     },
   };
 }

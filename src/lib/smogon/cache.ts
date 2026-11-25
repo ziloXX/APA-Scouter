@@ -69,7 +69,8 @@ export async function loadCache(run: ScoutRun): Promise<void> {
     }
   } catch {
     run.dbAvailable = false;
-    log({ text: "Base de datos no disponible: scouting completo sin caché", kind: "warn" });
+    // No falta nada del resultado (se scoutea todo de cero): no es una advertencia
+    log({ text: "Base de datos no disponible: scouting completo sin caché", kind: "info" });
   }
 
   // "Re-scoutear todo": ignora cobertura y equipos guardados (las alts sembradas

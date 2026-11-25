@@ -5,6 +5,7 @@ import { join, extname, resolve, sep } from "node:path";
 import { replayProxy, parseAccounts } from "./replayProxy";
 import { createSmogonApi } from "./api";
 import { createDbApi, lazyDb } from "./dbApi";
+import { createBankApi } from "./bankApi";
 import { sendBody } from "./http";
 import { authSummary, createAuth, readAuthConfig, requestAccount } from "./auth";
 import { createClientErrorApi } from "./clientErrors";
@@ -27,7 +28,8 @@ const getDb = lazyDb();
 const authConfig = readAuthConfig(process.env);
 const authGate = createAuth(authConfig, getDb);
 const smogonApi = createSmogonApi(parseAccounts(process.env));
-const dbApi = createDbApi(getDb);
+const bankApi = createBankApi(getDb);
+const dbApi = createDbApi(getDb, bankApi.invalidate);
 const clientErrorApi = createClientErrorApi();
 
 const MIME: Record<string, string> = {
@@ -113,6 +115,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   if (path.startsWith("/showdown-replays/")) return mount("/showdown-replays", replayProxy);
   if (path.startsWith("/api/smogon/")) return mount("/api/smogon", smogonApi);
   if (path.startsWith("/api/db/")) return mount("/api/db", dbApi);
+  if (path.startsWith("/api/bank/")) return mount("/api/bank", bankApi.handler);
   if (path === "/api/client-error") return clientErrorApi(req, res);
   if (isApi) {
     res.statusCode = 404;

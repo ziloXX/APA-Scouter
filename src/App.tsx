@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ScoutForm } from "./components/ScoutForm";
 import { SmogonForm } from "./components/SmogonForm";
 import { ScoutingScreen } from "./components/ScoutingScreen";
@@ -10,6 +11,7 @@ import { Logo } from "./components/Logo";
 import { useAccount } from "./hooks/useAccount";
 import { useAdminRoute } from "./hooks/useAdminRoute";
 import { useScoutRunner } from "./hooks/useScoutRunner";
+import { listenForCalcLink } from "./lib/calcLink";
 
 const INCOMPLETE_WARNING =
   "Una parte de la búsqueda tuvo problemas. Estos resultados pueden estar incompletos; reintentá el scout.";
@@ -18,6 +20,8 @@ export default function App() {
   const account = useAccount();
   const admin = useAdminRoute();
   const scout = useScoutRunner(account.canUse);
+  // Con la cuenta aprobada, APACalc (si está instalada) puede pedir su clave para leer el banco de equipos
+  useEffect(() => (account.canUse ? listenForCalcLink() : undefined), [account.canUse]);
 
   if (account.loading)
     return (
@@ -95,9 +99,14 @@ export default function App() {
             refreshing={scout.refreshing}
             mode={scout.mode}
             warning={
-              scout.mode === "smogon" && scout.smogonLog.some((entry) => entry.kind === "warn")
-                ? INCOMPLETE_WARNING
-                : undefined
+              scout.mode !== "smogon"
+                ? undefined
+                : scout.smogonLog.some((entry) => entry.kind === "warn")
+                  ? INCOMPLETE_WARNING
+                  : scout.smogonLog
+                      .filter((entry) => entry.kind === "notice")
+                      .map((entry) => entry.text)
+                      .join(" ") || undefined
             }
             onNewScout={scout.newScout}
           />

@@ -1386,37 +1386,3 @@ button.danger:not(:disabled):hover {
     padding: 1rem 1rem 2.5rem;
   }
 }
-
-/* ---------- Almacenamiento (panel de admin) ---------- */
-.storage-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.storage-card .hint,
-.storage-card .error {
-  margin: 0;
-}
-
-.storage-card > button {
-  align-self: flex-start;
-}
-
-.storage-months {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.88rem;
-  color: var(--text-dim);
-}
-
-.storage-months input {
-  width: 4.5rem;
-  background: rgba(8, 15, 27, 0.75);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  color: var(--text);
-  padding: 0.4rem 0.5rem;
-  font-family: var(--font-body);
-}

@@ -21,7 +21,7 @@ export const replayProxy: Connect.NextHandleFunction = async (req, res: ServerRe
   }
   try {
     const upstream = await fetch(`https://replay.pokemonshowdown.com${path}`, {
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(35_000),
       redirect: "error",
     });
     if (upstream.status === 404) {

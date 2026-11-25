@@ -9,12 +9,13 @@ import {
   type AdminAction,
   type MeResponse,
   type PublicAccount,
-  type StorageReport,
 } from "../src/lib/account";
 
 /**
  * Cuentas del Scouter: login con Discord (OAuth2 authorization code), sesiones
  * en cookie HttpOnly guardadas como hash en la DB, aprobación manual por admins.
+ * La extensión APACalc no tiene la cookie: lee el banco de equipos con una clave
+ * propia de la cuenta (también como hash), que se corta al bloquearla.
  *
  * Variables de entorno: DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, PUBLIC_URL
  * (origen público, p. ej. https://apa-scouter.onrender.com), ADMIN_DISCORD_IDS
@@ -30,8 +31,6 @@ export interface AuthConfig {
   /** Relay de Cloudflare (worker/smogon-relay.js) para cuando Discord limita la IP de Render */
   relayUrl: string;
   relayKey: string;
-  /** Límite de almacenamiento de la base (STORAGE_LIMIT_MB, por defecto el gratuito de Turso: 5 GB) */
-  storageLimitBytes: number;
 }
 
 export function readAuthConfig(env: Record<string, string | undefined>): AuthConfig {
@@ -49,7 +48,6 @@ export function readAuthConfig(env: Record<string, string | undefined>): AuthCon
     // Igual que server/smogon.ts: se tolera la URL cargada sin esquema
     relayUrl: (env.SMOGON_RELAY_URL?.trim() ?? "").replace(/\/+$/, "").replace(/^(?!https?:\/\/)(?=.)/, "https://"),
     relayKey: env.SMOGON_RELAY_KEY?.trim() ?? "",
-    storageLimitBytes: (Number(env.STORAGE_LIMIT_MB) || 5120) * 1024 * 1024,
   };
 }
 
@@ -69,10 +67,13 @@ const STATE_MS = 10 * 60 * 1000;
 // Cada scout hace cientos de llamadas a la API: la sesión se valida contra la
 // DB como mucho una vez por minuto. Los cambios del panel vacían el cache.
 const SESSION_CACHE_MS = 60 * 1000;
-const DEFAULT_PURGE_MONTHS = 6;
-const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** Única ruta que acepta la clave de APACalc (Authorization: Bearer) en lugar de la cookie de sesión. */
+const BANK_PREFIX = "/api/bank/";
+/** La página del Scouter crea aquí la clave y se la pasa a la extensión (ver src/lib/calcLink.ts). */
+const CALC_TOKEN_PATH = "/api/calc/token";
 
 /** Cuenta aprobada que hizo cada request que pasó el gate (para atribuir scouts y limitar por usuario). */
 const requestAccounts = new WeakMap<IncomingMessage, Account>();
@@ -157,6 +158,30 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
     if (sessionCache.size > 5000) sessionCache.clear(); // higiene de memoria
     sessionCache.set(tokenHash, { account, until: Date.now() + SESSION_CACHE_MS });
     return { account, tokenHash };
+  }
+
+  /** Cuenta dueña de la clave de APACalc del pedido; comparte el cache (y su vaciado) con las sesiones. */
+  async function calcTokenAccount(req: IncomingMessage): Promise<Account | null> {
+    const token = /^Bearer ([\w-]{20,200})$/.exec(req.headers.authorization ?? "")?.[1];
+    if (!token) return null;
+    const key = `calc:${sha256(token)}`;
+    const cached = sessionCache.get(key);
+    if (cached && cached.until > Date.now()) return cached.account;
+    const account = await (await getDb()).getCalcTokenAccount(key.slice("calc:".length));
+    if (sessionCache.size > 5000) sessionCache.clear();
+    sessionCache.set(key, { account, until: Date.now() + SESSION_CACHE_MS });
+    return account;
+  }
+
+  /** Clave nueva para la extensión, solo pedida desde la página del Scouter con la sesión iniciada. */
+  async function createCalcToken(req: IncomingMessage, res: ServerResponse, account: Account) {
+    await readJson(req, 1024);
+    if (!sameOrigin(req)) return json(res, 403, { error: "Origen no permitido" });
+    const token = randomBytes(32).toString("base64url");
+    await (await getDb()).createCalcToken(sha256(token), account.id);
+    // Puede haber borrado la clave más vieja de la cuenta: que no siga valiendo desde el cache
+    for (const key of sessionCache.keys()) if (key.startsWith("calc:")) sessionCache.delete(key);
+    return json(res, 200, { token });
   }
 
   /**
@@ -249,31 +274,6 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
     return redirect(res, "/", [clearState, cookie(SESSION_COOKIE, token, SESSION_MS)]);
   }
 
-  /** Almacenamiento: GET informa uso y vista previa; POST .../purge borra lo mismo que mostró la vista previa. */
-  async function adminStorage(req: IncomingMessage, res: ServerResponse, admin: Account) {
-    const db = await getDb();
-    const purge = (req.url ?? "").split("?")[0].endsWith("/purge");
-    if (purge && !sameOrigin(req)) return json(res, 403, { error: "Origen no permitido" });
-    const raw = purge
-      ? (await readJson(req, 1024)).months
-      : new URL(req.url ?? "/", "http://localhost").searchParams.get("months");
-    const months = raw === undefined || raw === null ? DEFAULT_PURGE_MONTHS : Number(raw);
-    if (!Number.isInteger(months) || months < 1 || months > 60) throw new HttpError(400, "Meses inválidos (1 a 60)");
-    const cutoff = Date.now() - months * MONTH_MS;
-    if (purge) {
-      const purged = await db.purge(cutoff);
-      log("warn", "storage-purge", { account: admin.id, months, ...purged });
-      return json(res, 200, { purged });
-    }
-    const { usedBytes } = await db.storageStats();
-    return json(res, 200, {
-      usedBytes,
-      limitBytes: config.storageLimitBytes,
-      months,
-      preview: await db.purgePreview(cutoff),
-    } satisfies StorageReport);
-  }
-
   async function adminUpdate(req: IncomingMessage, res: ServerResponse, admin: Account) {
     if (!sameOrigin(req)) return json(res, 403, { error: "Origen no permitido" });
     const body = await readJson(req, 4096);
@@ -306,8 +306,9 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
   }
 
   /**
-   * Atiende /auth/*, /api/me y /api/admin/*, y protege el resto de /api/* y
-   * /showdown-replays/*. Devuelve true si ya respondió; false para seguir.
+   * Atiende /auth/*, /api/me, /api/admin/* y /api/calc/token, y protege el resto de
+   * /api/* y /showdown-replays/*. /api/bank/* acepta además la clave de APACalc.
+   * Devuelve true si ya respondió; false para seguir.
    */
   return async function authGate(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const path = (req.url ?? "/").split("?")[0];
@@ -329,6 +330,11 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
           await json(res, 404, { error: "Login desactivado" });
           return true;
         }
+        if (path === CALC_TOKEN_PATH) {
+          // Sin login el banco ya está abierto: cualquier clave sirve para probar la extensión en local
+          await json(res, 200, { token: "auth-disabled-local-token" });
+          return true;
+        }
         return false;
       }
 
@@ -347,7 +353,9 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
         return true;
       }
 
-      const { account, tokenHash } = await currentSession(req);
+      const session = await currentSession(req);
+      const { tokenHash } = session;
+      const account = session.account ?? (path.startsWith(BANK_PREFIX) ? await calcTokenAccount(req) : null);
 
       if (path === "/auth/logout") {
         await readJson(req, 1024);
@@ -405,15 +413,15 @@ export function createAuth(config: AuthConfig, getDb: () => Promise<ScouterDb>, 
           await json(res, 200, { users: users.map(toPublic) });
           return true;
         }
-        if (path === "/api/admin/storage" || path === "/api/admin/storage/purge") {
-          await adminStorage(req, res, account);
-          return true;
-        }
         if (path === "/api/admin/users/update") {
           await adminUpdate(req, res, account);
           return true;
         }
         await json(res, 404, { error: "Endpoint desconocido" });
+        return true;
+      }
+      if (path === CALC_TOKEN_PATH) {
+        await createCalcToken(req, res, account);
         return true;
       }
       requestAccounts.set(req, account);

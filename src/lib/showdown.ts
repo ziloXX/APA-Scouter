@@ -1,8 +1,10 @@
 /**
  * Cliente de replay.pokemonshowdown.com. El navegador le pide directo (Showdown
  * permite CORS para el origen del Scouter): menos latencia y nada de tráfico por
- * Render. Si el pedido directo falla por red/CORS o Showdown responde con error
- * temporal, se reintenta una vez por el proxy del server (/showdown-replays).
+ * Render. El origen de Showdown suele saturarse (Cloudflare responde 522/524 a
+ * los ~20 s, y un 522 llega sin CORS, así que el navegador lo ve como error de
+ * red): cada pedido se reintenta con espera creciente y, como último intento,
+ * pasa por el proxy del server (/showdown-replays).
  */
 export interface ReplayJson {
   id: string;
@@ -20,25 +22,47 @@ export interface PublicReplay {
 }
 
 const ORIGIN = "https://replay.pokemonshowdown.com";
-const TIMEOUT_MS = 20_000;
+/** Showdown a veces tarda 30 s en responder bien; más que eso suele terminar en 524 */
+const TIMEOUT_MS = 35_000;
+/** Intentos directos antes de pasar por el proxy */
+const DIRECT_ATTEMPTS = 3;
 
-/** Concurrencia razonable contra Showdown (HTTP/2: no hay tope de 6 conexiones). */
-export const SHOWDOWN_CONCURRENCY = 20;
+/**
+ * Descargas simultáneas contra Showdown. Más no acelera: el origen se satura y
+ * empieza a responder 522, que hay que reintentar.
+ */
+export const SHOWDOWN_CONCURRENCY = 12;
 
-/** GET de un JSON de Showdown; 404 = null. Lanza si ni el pedido directo ni el proxy responden. */
+class DefinitiveHttpError extends Error {}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const backoff = (attempt: number) => 1500 * 2 ** attempt + Math.random() * 1000;
+const retryable = (status: number) => status === 408 || status === 429 || status >= 500;
+
+/** Un pedido: 404 = null, error temporal = lanza Error, error definitivo = DefinitiveHttpError. */
+async function attempt<T>(url: string): Promise<T | null> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (res.status === 404) return null;
+  if (res.ok) return (await res.json()) as T | null; // el proxy ya traduce 404 a null
+  await res.body?.cancel().catch(() => {});
+  const error = `Showdown respondió HTTP ${res.status}`;
+  throw retryable(res.status) ? new Error(error) : new DefinitiveHttpError(error);
+}
+
+/** GET de un JSON de Showdown; 404 = null. Lanza si se agotan los reintentos. */
 async function showdownJson<T>(path: string): Promise<T | null> {
-  try {
-    const res = await fetch(ORIGIN + path, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (res.status === 404) return null;
-    if (res.ok) return (await res.json()) as T;
-    if (res.status !== 429 && res.status < 500) throw new Error(`Showdown respondió HTTP ${res.status}`);
-  } catch (error) {
-    // Un error HTTP definitivo no se reintenta; red, CORS y timeout sí
-    if (error instanceof Error && error.message.startsWith("Showdown respondió")) throw error;
+  let lastError: unknown;
+  for (let i = 0; i <= DIRECT_ATTEMPTS; i++) {
+    if (i > 0) await sleep(backoff(i - 1));
+    try {
+      // El último intento va por el proxy: cubre CORS y fallas de red del navegador
+      return await attempt<T>(i < DIRECT_ATTEMPTS ? ORIGIN + path : `/showdown-replays${path}`);
+    } catch (error) {
+      if (error instanceof DefinitiveHttpError) throw error;
+      lastError = error;
+    }
   }
-  const res = await fetch(`/showdown-replays${path}`);
-  if (!res.ok) throw new Error(`Showdown respondió HTTP ${res.status}`);
-  return (await res.json()) as T | null; // el proxy ya traduce 404 a null
+  throw lastError instanceof Error ? lastError : new Error("No se pudo consultar Showdown");
 }
 
 export const fetchReplay = (id: string) => showdownJson<ReplayJson>(`/${id}.json`);
