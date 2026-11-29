@@ -3,18 +3,10 @@ dist
 dist-server
 *.local
 .env
+.env.*
+!.env.example
 data/
 *.tsbuildinfo
-.test-build/
-.claude/settings.local.json
-.env.*
-
-# Solo local: pruebas, herramientas y notas de desarrollo
-tests/
+.claude/
 scripts/
 docs/
-.github/
-.claude/
-eslint.config.js
-.prettierrc.json
-.prettierignore

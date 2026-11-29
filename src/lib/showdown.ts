@@ -6,6 +6,8 @@
  * red): cada pedido se reintenta con espera creciente y, como último intento,
  * pasa por el proxy del server (/showdown-replays).
  */
+import { IS_DEMO_MODE } from "./demoMode";
+
 export interface ReplayJson {
   id: string;
   format: string;
@@ -52,7 +54,8 @@ async function attempt<T>(url: string): Promise<T | null> {
 /** GET de un JSON de Showdown; 404 = null. Lanza si se agotan los reintentos. */
 async function showdownJson<T>(path: string): Promise<T | null> {
   let lastError: unknown;
-  for (let i = 0; i <= DIRECT_ATTEMPTS; i++) {
+  const maxAttempts = IS_DEMO_MODE ? DIRECT_ATTEMPTS : DIRECT_ATTEMPTS + 1;
+  for (let i = 0; i < maxAttempts; i++) {
     if (i > 0) await sleep(backoff(i - 1));
     try {
       // El último intento va por el proxy: cubre CORS y fallas de red del navegador

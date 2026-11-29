@@ -1,19 +1,42 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SmogonScoutParams } from "../types";
+
+export interface SmogonFormPrefill {
+  key: number;
+  smogonUser: string;
+  alts: string[];
+  format: string;
+  from: string;
+  to: string;
+  fullRescan: boolean;
+}
 
 interface Props {
   onScout: (params: SmogonScoutParams) => void;
+  prefill?: SmogonFormPrefill;
 }
 
-export function SmogonForm({ onScout }: Props) {
-  const [smogonUser, setSmogonUser] = useState("");
+export function SmogonForm({ onScout, prefill }: Props) {
+  const [smogonUser, setSmogonUser] = useState(prefill?.smogonUser ?? "");
   const [altInput, setAltInput] = useState("");
-  const [alts, setAlts] = useState<string[]>([]);
-  const [format, setFormat] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [fullRescan, setFullRescan] = useState(false);
+  const [alts, setAlts] = useState<string[]>(prefill?.alts ?? []);
+  const [format, setFormat] = useState(prefill?.format ?? "");
+  const [from, setFrom] = useState(prefill?.from ?? "");
+  const [to, setTo] = useState(prefill?.to ?? "");
+  const [fullRescan, setFullRescan] = useState(prefill?.fullRescan ?? false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!prefill) return;
+    setSmogonUser(prefill.smogonUser);
+    setAltInput("");
+    setAlts(prefill.alts);
+    setFormat(prefill.format);
+    setFrom(prefill.from);
+    setTo(prefill.to);
+    setFullRescan(prefill.fullRescan);
+    setError(null);
+  }, [prefill]);
 
   const addAlt = () => {
     const alt = altInput.trim();

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { IS_DEMO_MODE } from "../lib/demoMode";
 
 /** Escudo de APA; si la imagen no carga, el nombre en texto. */
 export function Logo({ className }: { className?: string }) {
@@ -13,7 +14,7 @@ export function Logo({ className }: { className?: string }) {
   return (
     <img
       className={className}
-      src="/logo.png"
+      src={IS_DEMO_MODE ? "./logo.png" : "/logo.png"}
       alt="Escudo de la comunidad APA"
       onError={() => setFailed(true)}
       draggable={false}

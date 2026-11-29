@@ -1,16 +1,34 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ScoutParams } from "../types";
+
+export interface ScoutFormPrefill {
+  key: number;
+  usernames: string;
+  format: string;
+  start: string;
+  end: string;
+}
 
 interface Props {
   onScout: (params: ScoutParams) => void;
+  prefill?: ScoutFormPrefill;
 }
 
-export function ScoutForm({ onScout }: Props) {
-  const [usernames, setUsernames] = useState("");
-  const [format, setFormat] = useState("");
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
+export function ScoutForm({ onScout, prefill }: Props) {
+  const [usernames, setUsernames] = useState(prefill?.usernames ?? "");
+  const [format, setFormat] = useState(prefill?.format ?? "");
+  const [start, setStart] = useState(prefill?.start ?? "");
+  const [end, setEnd] = useState(prefill?.end ?? "");
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!prefill) return;
+    setUsernames(prefill.usernames);
+    setFormat(prefill.format);
+    setStart(prefill.start);
+    setEnd(prefill.end);
+    setError(null);
+  }, [prefill]);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();

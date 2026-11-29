@@ -12,6 +12,8 @@ import { useAccount } from "./hooks/useAccount";
 import { useAdminRoute } from "./hooks/useAdminRoute";
 import { useScoutRunner } from "./hooks/useScoutRunner";
 import { listenForCalcLink } from "./lib/calcLink";
+import { DEMO_SCENARIOS } from "./lib/demoData";
+import { IS_DEMO_MODE } from "./lib/demoMode";
 
 const INCOMPLETE_WARNING =
   "Una parte de la búsqueda tuvo problemas. Estos resultados pueden estar incompletos; reintentá el scout.";
@@ -20,8 +22,9 @@ export default function App() {
   const account = useAccount();
   const admin = useAdminRoute();
   const scout = useScoutRunner(account.canUse);
+
   // Con la cuenta aprobada, APACalc (si está instalada) puede pedir su clave para leer el banco de equipos
-  useEffect(() => (account.canUse ? listenForCalcLink() : undefined), [account.canUse]);
+  useEffect(() => (account.canUse && !IS_DEMO_MODE ? listenForCalcLink() : undefined), [account.canUse]);
 
   if (account.loading)
     return (
@@ -58,6 +61,33 @@ export default function App() {
         onLogout={() => void account.logout()}
       />
 
+      {IS_DEMO_MODE && (
+        <div className="demo-banner card" role="region" aria-label="Modo demo">
+          <div className="demo-banner-text">
+            <strong>Modo Demo interactivo</strong>
+            <span>Casos reales con replays de Pokémon Showdown (búsqueda libre exclusiva de APA)</span>
+          </div>
+          {scout.screen !== "form" && (
+            <div className="demo-banner-actions">
+              {scout.screen === "analysis" &&
+                DEMO_SCENARIOS.map((sc) => (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    className={scout.activeDemoId === sc.id ? "active" : undefined}
+                    onClick={() => scout.runDemoScenario(sc.id)}
+                  >
+                    {sc.badge}
+                  </button>
+                ))}
+              <button type="button" onClick={scout.newScout}>
+                Ver casos guiados
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {showAdmin && user && <AdminPanel me={user} onPendingChange={account.setPendingCount} />}
 
       {/* Oculto (no desmontado) mientras se usa el panel: conserva el scout y sus filtros */}
@@ -65,6 +95,30 @@ export default function App() {
         {scout.screen === "form" && (
           <div className="hero">
             <Logo className="hero-logo" />
+
+            {IS_DEMO_MODE && (
+              <section className="demo-scenarios" aria-label="Casos reales de demostración">
+                {DEMO_SCENARIOS.map((sc) => (
+                  <article
+                    key={sc.id}
+                    className={"demo-scenario-card card" + (scout.activeDemoId === sc.id ? " active" : "")}
+                  >
+                    <span className="demo-scenario-badge">{sc.badge}</span>
+                    <h3>{sc.title}</h3>
+                    <p className="hint">{sc.description}</p>
+                    <div className="demo-scenario-actions">
+                      <button type="button" onClick={() => scout.fillScenario(sc.id)}>
+                        Rellenar formulario
+                      </button>
+                      <button type="button" className="primary" onClick={() => scout.runDemoScenario(sc.id)}>
+                        Probar ahora →
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </section>
+            )}
+
             {scout.sharedError && <div className="error">{scout.sharedError}</div>}
             {scout.scoutError && (
               <div className="error" role="alert">
@@ -80,9 +134,9 @@ export default function App() {
               </button>
             </div>
             {scout.mode === "livetour" ? (
-              <ScoutForm onScout={scout.startLiveTour} />
+              <ScoutForm onScout={scout.startLiveTour} prefill={IS_DEMO_MODE ? scout.livePrefill : undefined} />
             ) : (
-              <SmogonForm onScout={scout.startSmogon} />
+              <SmogonForm onScout={scout.startSmogon} prefill={IS_DEMO_MODE ? scout.smogonPrefill : undefined} />
             )}
           </div>
         )}
@@ -94,10 +148,11 @@ export default function App() {
         )}
         {scout.screen === "analysis" && (
           <Analysis
+            mode={scout.mode}
             results={scout.results}
             summary={scout.summary}
             refreshing={scout.refreshing}
-            mode={scout.mode}
+            demoPresetId={scout.activeDemoId}
             warning={
               scout.mode !== "smogon"
                 ? undefined

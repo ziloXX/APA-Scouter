@@ -19,6 +19,7 @@ interface Props {
   /** true mientras se buscan novedades en segundo plano (scout cacheado) */
   refreshing?: boolean;
   warning?: string;
+  demoPresetId?: string;
   onNewScout: () => void;
 }
 
@@ -26,7 +27,7 @@ const PAGE_SIZES = [5, 10, 20, 50];
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export function Analysis({ mode, results, summary, refreshing, warning, onNewScout }: Props) {
+export function Analysis({ mode, results, summary, refreshing, warning, demoPresetId, onNewScout }: Props) {
   const [view, setView] = useState<ViewMode>("teams");
   const [comboSize, setComboSize] = useState(1);
   const filters = useAnalysisFilters(results);
@@ -86,6 +87,7 @@ export function Analysis({ mode, results, summary, refreshing, warning, onNewSco
               summary={summary}
               results={results}
               replayUrls={view === "teams" ? filteredResults.map((r) => r.replayUrl) : undefined}
+              demoPresetId={demoPresetId}
             />
             {view === "usage" ? (
               <UsageTable rows={usageRows} comboSize={comboSize} />

@@ -9,19 +9,22 @@ import { createClientErrorApi } from "./server/clientErrors";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const getDb = lazyDb();
-  const authGate = createAuth(readAuthConfig(env), getDb);
-  const smogonApi = createSmogonApi(parseAccounts(env));
-  const bankApi = createBankApi(getDb);
-  const dbApi = createDbApi(getDb, bankApi.invalidate);
+  const isDemo = mode === "demo" || env.VITE_DEMO_MODE === "true";
 
-  // El mismo login y control de acceso que el server de producción
-  const auth: Connect.NextHandleFunction = (req, res, next) => {
-    authGate(req, res).then((handled) => {
-      if (!handled) next();
-    }, next);
-  };
   const mountApi = (middlewares: Connect.Server) => {
+    const getDb = lazyDb();
+    const authGate = createAuth(readAuthConfig(env), getDb);
+    const smogonApi = createSmogonApi(parseAccounts(env));
+    const bankApi = createBankApi(getDb);
+    const dbApi = createDbApi(getDb, bankApi.invalidate);
+
+    // El mismo login y control de acceso que el server de producción
+    const auth: Connect.NextHandleFunction = (req, res, next) => {
+      authGate(req, res).then((handled) => {
+        if (!handled) next();
+      }, next);
+    };
+
     middlewares.use(auth);
     middlewares.use("/showdown-replays", replayProxy);
     middlewares.use("/api/smogon", smogonApi);
@@ -31,15 +34,19 @@ export default defineConfig(({ mode }) => {
   };
 
   return {
+    base: isDemo ? "./" : "/",
+    define: {
+      __IS_DEMO_MODE__: JSON.stringify(isDemo),
+    },
     plugins: [
       react(),
       {
         name: "apa-scouter-server",
         configureServer(server) {
-          mountApi(server.middlewares);
+          if (!isDemo) mountApi(server.middlewares);
         },
         configurePreviewServer(server) {
-          mountApi(server.middlewares);
+          if (!isDemo) mountApi(server.middlewares);
         },
       },
     ],

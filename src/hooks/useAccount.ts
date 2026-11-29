@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { LOGIN_NOTICES, restoreReturnHash } from "../components/AccessScreen";
 import { ACCESS_LOST_EVENT } from "../lib/authFetch";
+import { IS_DEMO_MODE } from "../lib/demoMode";
 import type { MeResponse } from "../lib/account";
+
+const DEMO_ME: MeResponse = {
+  user: null,
+  authDisabled: true,
+  loginConfigured: false,
+};
 
 /** Cuenta actual: sin sesión, pendiente o bloqueada, la app muestra AccessScreen. */
 export function useAccount() {
-  const [me, setMe] = useState<MeResponse | null>(null);
+  const [me, setMe] = useState<MeResponse | null>(() => (IS_DEMO_MODE ? DEMO_ME : null));
   const [loadFailed, setLoadFailed] = useState(false);
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
+    if (IS_DEMO_MODE) return;
     setLoadFailed(false);
     try {
       const res = await fetch("/api/me");
@@ -23,6 +31,7 @@ export function useAccount() {
   }, []);
 
   useEffect(() => {
+    if (IS_DEMO_MODE) return;
     // Volviendo de Discord: ?login=error|cancelled
     const login = new URLSearchParams(location.search).get("login");
     if (login) {
@@ -37,6 +46,7 @@ export function useAccount() {
   }, [reload]);
 
   const logout = useCallback(async () => {
+    if (IS_DEMO_MODE) return;
     await fetch("/auth/logout", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(
       () => {},
     );
@@ -53,8 +63,8 @@ export function useAccount() {
     loading: !me && !loadFailed,
     loadFailed,
     loginNotice,
-    canUse: Boolean(me && (me.authDisabled || me.user?.status === "approved")),
-    isAdmin: Boolean(me?.user?.isAdmin && me.user.status === "approved"),
+    canUse: IS_DEMO_MODE || Boolean(me && (me.authDisabled || me.user?.status === "approved")),
+    isAdmin: !IS_DEMO_MODE && Boolean(me?.user?.isAdmin && me.user.status === "approved"),
     reload,
     logout,
     setPendingCount,

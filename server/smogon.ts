@@ -70,10 +70,13 @@ export class UnknownSmogonUserError extends Error {
   }
 }
 
+class UnsafeRedirectError extends Error {}
+
 /** Página de "tenés que iniciar sesión" (Smogon la sirve con 403 a los invitados) */
 const LOGGED_OUT_RE = /you aren't logged in|you must be logged-in|debes iniciar sesi[oó]n|class=["']?login-form/i;
 /** Respuestas de login fallido de XenForo */
-const LOGIN_ERROR_RE = /incorrect password|requested user .* could not be found|contraseña incorrecta|too many login attempts/i;
+const LOGIN_ERROR_RE =
+  /incorrect password|requested user .* could not be found|contraseña incorrecta|too many login attempts/i;
 /** Respuesta de XenForo a un token CSRF vencido o inválido */
 const SECURITY_ERROR_RE = /security error|security token|página ha expirado|page has expired/i;
 
@@ -86,10 +89,7 @@ const retryDelay = (attempt: number) => 1000 * 2 ** attempt + Math.random() * 50
 /** Mensaje de error/aviso visible de una página del foro (sin HTML), para los logs. */
 function pageMessage(html: string): string | undefined {
   const root = parse(html);
-  const node =
-    root.querySelector(".blockMessage--error") ??
-    root.querySelector("main h1") ??
-    root.querySelector("h1");
+  const node = root.querySelector(".blockMessage--error") ?? root.querySelector("main h1") ?? root.querySelector("h1");
   return node?.text.replace(/\s+/g, " ").trim().slice(0, 300) || undefined;
 }
 
@@ -130,7 +130,9 @@ function isInside(el: HTMLElement, ancestor: HTMLElement): boolean {
   return false;
 }
 function postBody(post: HTMLElement): HTMLElement | null {
-  return post.querySelector(".bbWrapper") ?? post.querySelector(".message-body") ?? post.querySelector(".message-content");
+  return (
+    post.querySelector(".bbWrapper") ?? post.querySelector(".message-body") ?? post.querySelector(".message-content")
+  );
 }
 function postIdOf(post: HTMLElement): number | null {
   const raw = post.getAttribute("data-content") ?? post.getAttribute("id") ?? "";
@@ -152,7 +154,8 @@ function logEmptyPage(html: string, what: string) {
   }
   if (++emptyPageLogs > 3) return;
   const root = parse(html);
-  for (const s of root.querySelectorAll("script, style, svg, noscript, .notices, .p-breadcrumbs, #adholder")) s.remove();
+  for (const s of root.querySelectorAll("script, style, svg, noscript, .notices, .p-breadcrumbs, #adholder"))
+    s.remove();
   const count = (items: string[]) => {
     const counts = new Map<string, number>();
     for (const item of items) counts.set(item, (counts.get(item) ?? 0) + 1);
@@ -284,7 +287,7 @@ export class SmogonClient {
   private async request(url: string, init: RequestInit = {}, hops = 0): Promise<Response> {
     const target = new URL(url);
     if (target.origin !== "https://www.smogon.com" || target.username || target.password) {
-      throw new Error("Smogon intentó redirigir a un destino no permitido");
+      throw new UnsafeRedirectError("Smogon intentó redirigir a un destino no permitido");
     }
     // La lógica trabaja siempre con URLs de smogon.com; el reemplazo por el
     // relay ocurre solo en el momento del fetch
@@ -338,7 +341,7 @@ export class SmogonClient {
           return [res.status, null] as const;
         });
       } catch (error) {
-        if (attempt >= PAGE_RETRIES) throw error; // red caída o timeout
+        if (error instanceof UnsafeRedirectError || attempt >= PAGE_RETRIES) throw error; // redirect bloqueado o red caída
         await sleep(retryDelay(attempt));
         continue;
       }

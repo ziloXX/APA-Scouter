@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { dbApi } from "../lib/apiClient";
 import { copyText } from "../lib/clipboard";
+import { IS_DEMO_MODE } from "../lib/demoMode";
 import { toId } from "../lib/normalize";
 import type { Mode, Summary } from "../hooks/useScoutRunner";
 import type { ScoutedTeam } from "../types";
@@ -13,6 +14,7 @@ interface Props {
   results: ScoutedTeam[];
   /** Replays visibles para "Copiar replays"; sin lista no se muestra el botón */
   replayUrls?: string[];
+  demoPresetId?: string;
 }
 
 type ShareState = "idle" | "saving" | "copied" | "error";
@@ -24,7 +26,7 @@ const SHARE_LABELS: Record<Exclude<ShareState, "idle">, string> = {
 };
 
 /** Conteo de resultados + copiar replays + compartir el scout (link estable por jugador y tier en Smogon). */
-export function ResultsToolbar({ mode, label, summary, results, replayUrls }: Props) {
+export function ResultsToolbar({ mode, label, summary, results, replayUrls, demoPresetId }: Props) {
   const [copied, setCopied] = useState(false);
   const [share, setShare] = useState<ShareState>("idle");
 
@@ -37,6 +39,11 @@ export function ResultsToolbar({ mode, label, summary, results, replayUrls }: Pr
     if (share === "saving") return;
     setShare("saving");
     try {
+      if (IS_DEMO_MODE) {
+        await copyText(`${location.origin}${location.pathname}#/demo/${demoPresetId ?? "gen9ou"}`);
+        flash("copied");
+        return;
+      }
       const value = (name: string) => summary.find((row) => row.label === name)?.value;
       const { token } = await dbApi<{ token: string }>("/shared", {
         kind: mode,
