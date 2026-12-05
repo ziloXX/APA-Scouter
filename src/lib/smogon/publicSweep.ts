@@ -52,8 +52,12 @@ export async function findPublicReplays(run: ScoutRun, altIds: string[]): Promis
         if (replay?.log) replays.push(replay);
       }
       out.push({ altId, replays });
-    } catch {
+    } catch (error) {
       run.incomplete = true; // API pública caída: seguimos con lo que hay
+      log({
+        text: `No se pudieron buscar replays públicas de ${run.nameOf(altId)}: ${error instanceof Error ? error.message : String(error)}`,
+        kind: "warn",
+      });
     }
   });
   return out;

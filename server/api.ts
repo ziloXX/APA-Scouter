@@ -26,8 +26,8 @@ const SMOGON_CACHE_MS = 10 * 60 * 1000;
 export function createSmogonApi(accounts: SmogonAccount[]): Connect.NextHandleFunction {
   const clients = accounts.filter((a) => a.user && a.pass).map((a) => new SmogonClient(a.user, a.pass));
   let rr = 0;
-  // Un thread largo pesa varios MB en memoria: pocos threads, más búsquedas y posts
-  const threadCache = ttlCache<unknown>(SMOGON_CACHE_MS, 40);
+  // Cada entrada guarda tandas de ~12 páginas: 120 entradas cubren varias series sin disparar memoria
+  const threadCache = ttlCache<unknown>(SMOGON_CACHE_MS, 120);
   const smallCache = ttlCache<unknown>(SMOGON_CACHE_MS, 500);
 
   const pickForSearch = () => clients.reduce((best, c) => (c.availableAt < best.availableAt ? c : best));

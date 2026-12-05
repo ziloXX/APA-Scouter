@@ -30,6 +30,21 @@ export interface SearchOpts {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * El buscador actual de Smogon (<local-date timestamp>) espera c[newer_than]
+ * y c[older_than] en segundos Unix; pasar YYYY-MM-DD responde HTTP 404.
+ */
+export function toSearchTimestamp(date: string | undefined, endOfDay = false): string {
+  const raw = date?.trim();
+  if (!raw) return "";
+  if (/^\d+$/.test(raw)) return raw;
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? `${raw}T${endOfDay ? "23:59:59" : "00:00:00"}Z`
+    : raw;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? String(Math.floor(ms / 1000)) : "";
+}
+
 function extractReplayLinks(html: string): string[] {
   const root = parse(html);
   const links = [
@@ -479,10 +494,12 @@ export class SmogonClient {
       const params = new URLSearchParams({
         keywords: opts.keywords ?? "",
         "c[users]": opts.users ?? "",
-        "c[newer_than]": opts.newerThan ?? "",
-        "c[older_than]": opts.olderThan ?? "",
         order: "date",
       });
+      const newerThan = toSearchTimestamp(opts.newerThan, false);
+      const olderThan = toSearchTimestamp(opts.olderThan, true);
+      if (newerThan) params.set("c[newer_than]", newerThan);
+      if (olderThan) params.set("c[older_than]", olderThan);
       if (opts.titleOnly) params.set("c[title_only]", "1");
       if (opts.threadId) params.set("c[thread]", String(opts.threadId));
 

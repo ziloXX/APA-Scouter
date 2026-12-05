@@ -128,15 +128,19 @@ async function findOwnPosts(run: ScoutRun): Promise<UserPost[]> {
     }
   }
   const posts: UserPost[] = [];
-  await mapLimit(hits, 5, async (hit) => {
-    if (run.signal.cancelled) return;
-    try {
-      posts.push({ hit, ...(await smogonApi<{ text: string; replayLinks: string[] }>("/post", { url: hit.postUrl })) });
-    } catch (error) {
-      run.incomplete = true;
-      log({ text: `No se pudo leer un post: ${errorText(error)}`, kind: "warn" });
-    }
-  });
+  await mapLimit(
+    hits.filter((hit) => !/\/profile-posts\//i.test(hit.postUrl)),
+    5,
+    async (hit) => {
+      if (run.signal.cancelled) return;
+      try {
+        posts.push({ hit, ...(await smogonApi<{ text: string; replayLinks: string[] }>("/post", { url: hit.postUrl })) });
+      } catch (error) {
+        run.incomplete = true;
+        log({ text: `No se pudo leer un post: ${errorText(error)}`, kind: "warn" });
+      }
+    },
+  );
   if (!run.signal.cancelled) log({ text: `${posts.length} posts encontrados`, kind: "info" });
   return posts;
 }
@@ -161,6 +165,9 @@ async function collectOwnReplays(run: ScoutRun, posts: UserPost[]) {
   }
 }
 
+/** Lotes de 12 páginas por request para evitar timeouts del proxy de Render en threads largos. */
+const THREAD_PAGE_BATCH = 12;
+
 /** Lee un thread entero: pairings de todas sus rondas y los posts de cada rival. */
 async function scanThread(run: ScoutRun, scanned: ScannedThread[], threadId: number, title: string, serie: string) {
   // Releer desde el inicio: la caché antigua no conserva menciones ni ediciones de pairings.
@@ -170,7 +177,7 @@ async function scanThread(run: ScoutRun, scanned: ScannedThread[], threadId: num
     let fromPage = 1;
     do {
       if (run.signal.cancelled) return;
-      const batch = await smogonApi<ThreadPage>("/thread", { threadId, fromPage, maxPages: 60 });
+      const batch = await smogonApi<ThreadPage>("/thread", { threadId, fromPage, maxPages: THREAD_PAGE_BATCH });
       if (!batch.posts.length) throw new Error("Thread sin páginas legibles");
       posts.push(...batch.posts);
       lastPage = batch.lastPage;
