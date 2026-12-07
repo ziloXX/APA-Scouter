@@ -6,6 +6,7 @@ import { replayProxy, parseAccounts } from "./replayProxy";
 import { createSmogonApi } from "./api";
 import { createDbApi, lazyDb } from "./dbApi";
 import { createBankApi } from "./bankApi";
+import { createSuperbank } from "./superbank";
 import { sendBody } from "./http";
 import { authSummary, createAuth, readAuthConfig, requestAccount } from "./auth";
 import { createClientErrorApi } from "./clientErrors";
@@ -29,7 +30,15 @@ const authConfig = readAuthConfig(process.env);
 const authGate = createAuth(authConfig, getDb);
 const smogonApi = createSmogonApi(parseAccounts(process.env));
 const bankApi = createBankApi(getDb);
-const dbApi = createDbApi(getDb, bankApi.invalidate);
+const superbank = createSuperbank(getDb);
+const dbApi = createDbApi(
+  getDb,
+  (format) => {
+    bankApi.invalidate(format);
+    superbank.invalidate(format);
+  },
+  superbank,
+);
 const clientErrorApi = createClientErrorApi();
 
 const MIME: Record<string, string> = {

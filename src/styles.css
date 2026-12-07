@@ -487,6 +487,28 @@ button:disabled {
   gap: 1rem;
   position: sticky;
   top: 1rem;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.sidebar > * {
+  flex-shrink: 0;
+}
+
+.sidebar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sidebar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
 }
 
 .sidebar h3,
@@ -722,7 +744,7 @@ button:disabled {
 /* ---------- Tabla de usage ---------- */
 .usage-wrap {
   padding: 0;
-  overflow: hidden;
+  overflow-x: auto;
 }
 
 .usage-table {
@@ -802,6 +824,100 @@ button:disabled {
   background: linear-gradient(90deg, transparent, rgba(116, 172, 223, 0.16));
   border-radius: 4px;
   pointer-events: none;
+}
+
+.col-lead-rate {
+  width: 8.8rem;
+  white-space: nowrap;
+}
+
+.lead-rate-bar {
+  background: linear-gradient(90deg, transparent, rgba(246, 180, 14, 0.2));
+}
+
+.lead-ratio {
+  color: var(--text-dim);
+  font-size: 0.74rem;
+}
+
+.col-record {
+  width: 5rem;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+/* ---------- Tabla de matchups ("Contra") ---------- */
+.matchup-row {
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.matchup-row.expanded td:first-child {
+  box-shadow: inset 3px 0 0 var(--celeste);
+}
+
+.matchup-row.expanded {
+  background: var(--bg-hover);
+}
+
+.usage-table tbody tr.matchup-detail-row:hover {
+  background: transparent;
+}
+
+.usage-table tbody td.matchup-detail-cell {
+  padding: 0.65rem 0.9rem 0.75rem;
+  background: rgba(8, 15, 27, 0.45);
+}
+
+.matchup-games {
+  margin: 0;
+  gap: 0.4rem;
+}
+
+.matchup-game-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.8rem;
+  padding: 0.15rem 0;
+}
+
+.matchup-game-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 0.25rem;
+}
+
+.matchup-own-team {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  flex-shrink: 0;
+}
+
+.matchup-own-team-label {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  margin-right: 0.25rem;
+}
+
+.matchup-own-mon {
+  transform: scale(0.75);
+  margin: -5px -6px;
+}
+
+.table-more {
+  display: flex;
+  justify-content: center;
+  padding: 0.75rem 0.9rem;
+  border-top: 1px solid var(--border);
+}
+
+.table-more button {
+  font-size: 0.82rem;
+  padding: 0.4rem 0.9rem;
 }
 
 /* ---------- Tarjetas de usage de movimientos ---------- */
@@ -959,6 +1075,11 @@ button:disabled {
   bottom: -2px;
   right: -4px;
   transform: scale(0.85);
+}
+
+.item-icon.inferred-item {
+  opacity: 0.72;
+  filter: saturate(0.75);
 }
 
 .team-actions {
@@ -1127,6 +1248,56 @@ button:disabled {
   color: var(--text-dim);
   list-style: none;
   margin-left: -1.1rem;
+}
+
+.inferred-value,
+.inferred-move {
+  opacity: 0.85;
+  font-style: italic;
+}
+
+.mon-moves li.inferred-move::marker {
+  color: var(--text-dim);
+}
+
+.bank-tag {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  font-style: normal;
+  letter-spacing: 0.02em;
+  color: var(--celeste-bright);
+  background: rgba(116, 172, 223, 0.1);
+  border: 1px solid rgba(116, 172, 223, 0.28);
+  vertical-align: middle;
+}
+
+.bank-match-note {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.35rem 0.8rem;
+  margin: 0 0 0.85rem;
+  padding: 0.45rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  background: rgba(116, 172, 223, 0.07);
+  border: 1px solid var(--border);
+}
+
+.bank-match-refs a {
+  color: var(--celeste);
+}
+
+.bank-loading-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 /* ---------- Paginación ---------- */
@@ -1376,6 +1547,9 @@ button.danger:not(:disabled):hover {
 
   .sidebar {
     position: static;
+    max-height: none;
+    overflow-y: visible;
+    overscroll-behavior: auto;
   }
 
   .hero-logo {

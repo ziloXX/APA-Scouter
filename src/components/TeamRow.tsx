@@ -1,8 +1,24 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { ScoutedTeam } from "../types";
 import { PokemonIcon } from "./PokemonIcon";
 import { openPokepaste } from "../lib/pokepaste";
+import { canonicalSpeciesId } from "../lib/species";
+import type { BankSource, InferredTeamView } from "../lib/superbankMatch";
 import { PasteIcon, ReplayIcon } from "./icons";
+
+const BANK_SOURCE_LABEL: Record<BankSource, string> = {
+  apa: "APA Scouter",
+  rb: "Replay Bank",
+  sample: "Sample Team",
+};
+
+function BankTag() {
+  return (
+    <span className="bank-tag" title="Estimado desde el superbanco">
+      banco
+    </span>
+  );
+}
 
 function ResultBadge({ won }: { won: boolean | undefined }) {
   if (won === undefined) return null;
@@ -18,9 +34,11 @@ interface Props {
   team: ScoutedTeam;
   /** Partidas del grupo, de la más nueva a la más vieja (1 sola si no hay agrupamiento) */
   games: ScoutedTeam[];
+  /** Campos completados desde el superbanco (solo para diferenciar visualmente lo inferido) */
+  inferred?: InferredTeamView;
 }
 
-export function TeamRow({ team, games }: Props) {
+export function TeamRow({ team, games, inferred }: Props) {
   const [expanded, setExpanded] = useState(false);
   const grouped = games.length > 1;
 
@@ -34,7 +52,11 @@ export function TeamRow({ team, games }: Props) {
       <div className="team-row-main" onClick={() => setExpanded(!expanded)} title="Ver detalles del equipo">
         <div className="team-sprites">
           {team.team.map((mon, i) => (
-            <PokemonIcon key={i} mon={mon} />
+            <PokemonIcon
+              key={i}
+              mon={mon}
+              inferredItem={Boolean(inferred?.mons[canonicalSpeciesId(mon.species)]?.item)}
+            />
           ))}
           {grouped && (
             <span className="count-badge" title={`Usado en ${games.length} partidas`}>
@@ -109,37 +131,93 @@ export function TeamRow({ team, games }: Props) {
             </ul>
           )}
 
+          {inferred && (
+            <div className="bank-match-note">
+              <span>
+                Completado con el superbanco ({inferred.matchCount}{" "}
+                {inferred.matchCount === 1 ? "coincidencia" : "coincidencias"} ·{" "}
+                {inferred.sources.map((s) => BANK_SOURCE_LABEL[s]).join(" + ")})
+              </span>
+              {inferred.refs.length > 0 && (
+                <span className="bank-match-refs">
+                  {inferred.refs.map((ref, idx) => (
+                    <Fragment key={idx}>
+                      {idx > 0 && " · "}
+                      {ref.url ? (
+                        <a
+                          href={ref.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={ref.player ? `${ref.player} · ${ref.label}` : ref.label}
+                        >
+                          {ref.label}
+                        </a>
+                      ) : (
+                        <span>{ref.label}</span>
+                      )}
+                    </Fragment>
+                  ))}
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="mon-grid">
-            {team.team.map((mon, i) => (
-              <div key={i} className="mon-card">
-                <div className="mon-header">
-                  <PokemonIcon mon={mon} />
-                  <div>
-                    <div className="mon-name">{mon.species}</div>
-                    <div className={"mon-item" + (mon.item ? "" : " unknown-item")}>
-                      {mon.item ?? "Ítem no revelado"}
+            {team.team.map((mon, i) => {
+              const monInf = inferred?.mons[canonicalSpeciesId(mon.species)];
+              const inferredMoves = new Set(monInf?.moves ?? []);
+              return (
+                <div key={i} className="mon-card">
+                  <div className="mon-header">
+                    <PokemonIcon mon={mon} inferredItem={Boolean(monInf?.item)} />
+                    <div>
+                      <div className="mon-name">{mon.species}</div>
+                      <div
+                        className={
+                          "mon-item" + (mon.item ? (monInf?.item ? " inferred-value" : "") : " unknown-item")
+                        }
+                      >
+                        {mon.item ?? "Ítem no revelado"}
+                        {mon.item && monInf?.item && <BankTag />}
+                      </div>
                     </div>
                   </div>
-                </div>
-                {mon.ability && (
-                  <div className="mon-line">
-                    Habilidad: <span className="revealed-ability">{mon.ability}</span>
-                  </div>
-                )}
-                {mon.teraType && (
-                  <div className="mon-line">
-                    Tera: <span className="revealed-tera">{mon.teraType}</span>
-                  </div>
-                )}
-                <ul className="mon-moves">
-                  {mon.moves.length > 0 ? (
-                    mon.moves.map((mv) => <li key={mv}>{mv}</li>)
-                  ) : (
-                    <li className="unknown">Sin movimientos revelados</li>
+                  {mon.ability && (
+                    <div className="mon-line">
+                      Habilidad:{" "}
+                      <span className={"revealed-ability" + (monInf?.ability ? " inferred-value" : "")}>
+                        {mon.ability}
+                      </span>
+                      {monInf?.ability && <BankTag />}
+                    </div>
                   )}
-                </ul>
-              </div>
-            ))}
+                  {mon.teraType && (
+                    <div className="mon-line">
+                      Tera:{" "}
+                      <span className={"revealed-tera" + (monInf?.teraType ? " inferred-value" : "")}>
+                        {mon.teraType}
+                      </span>
+                      {monInf?.teraType && <BankTag />}
+                    </div>
+                  )}
+                  <ul className="mon-moves">
+                    {mon.moves.length > 0 ? (
+                      mon.moves.map((mv) => {
+                        const isInf = inferredMoves.has(mv);
+                        return (
+                          <li key={mv} className={isInf ? "inferred-move" : undefined}>
+                            {mv}
+                            {isInf && <BankTag />}
+                          </li>
+                        );
+                      })
+                    ) : (
+                      <li className="unknown">Sin movimientos revelados</li>
+                    )}
+                  </ul>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

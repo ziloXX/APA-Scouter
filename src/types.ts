@@ -26,6 +26,10 @@ export interface ScoutedTeam {
   team: PokemonSet[];
   /** Pokémon de apertura según el log de batalla; nunca se infiere del orden del preview. */
   leads?: string[];
+  /** Equipo revelado del rival en esta replay */
+  opponentTeam?: PokemonSet[];
+  /** Pokémon de apertura del rival según el log de batalla */
+  opponentLeads?: string[];
 }
 
 export interface SmogonScoutParams {

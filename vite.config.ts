@@ -4,6 +4,7 @@ import { replayProxy, parseAccounts } from "./server/replayProxy";
 import { createSmogonApi } from "./server/api";
 import { createDbApi, lazyDb } from "./server/dbApi";
 import { createBankApi } from "./server/bankApi";
+import { createSuperbank } from "./server/superbank";
 import { createAuth, readAuthConfig } from "./server/auth";
 import { createClientErrorApi } from "./server/clientErrors";
 
@@ -16,7 +17,15 @@ export default defineConfig(({ mode }) => {
     const authGate = createAuth(readAuthConfig(env), getDb);
     const smogonApi = createSmogonApi(parseAccounts(env));
     const bankApi = createBankApi(getDb);
-    const dbApi = createDbApi(getDb, bankApi.invalidate);
+    const superbank = createSuperbank(getDb);
+    const dbApi = createDbApi(
+      getDb,
+      (format) => {
+        bankApi.invalidate(format);
+        superbank.invalidate(format);
+      },
+      superbank,
+    );
 
     // El mismo login y control de acceso que el server de producción
     const auth: Connect.NextHandleFunction = (req, res, next) => {

@@ -3,15 +3,23 @@ import { Icons } from "@pkmn/img";
 import { toId } from "../lib/normalize";
 import type { AnalysisFilters } from "../hooks/useAnalysisFilters";
 import type { Summary } from "../hooks/useScoutRunner";
+import type { MatchupSort } from "../lib/usage";
 
-export type ViewMode = "teams" | "usage" | "moves" | "leads" | "items";
+export type ViewMode = "teams" | "usage" | "matchups" | "moves" | "leads" | "items";
 
 const VIEWS: Array<[ViewMode, string]> = [
   ["teams", "Equipos"],
   ["usage", "Usage"],
+  ["matchups", "Contra"],
   ["moves", "Moves"],
   ["leads", "Leads"],
   ["items", "Items"],
+];
+
+const MATCHUP_SORTS: Array<[MatchupSort, string]> = [
+  ["worst", "Más difícil"],
+  ["use", "Frecuencia"],
+  ["best", "Más fácil"],
 ];
 
 interface Props {
@@ -23,6 +31,17 @@ interface Props {
   filters: AnalysisFilters;
   comboSize: number;
   onComboSize: (size: number) => void;
+  matchupComboSize: number;
+  onMatchupComboSize: (size: number) => void;
+  matchupSort: MatchupSort;
+  onMatchupSort: (sort: MatchupSort) => void;
+  matchupMinGames: number;
+  onMatchupMinGames: (min: number) => void;
+  useBank: boolean;
+  onUseBank: (v: boolean) => void;
+  bankStatus: "idle" | "loading" | "ready" | "error";
+  bankMatchedCount: number;
+  bankTotalCount: number;
   onNewScout: () => void;
 }
 
@@ -143,6 +162,17 @@ export function AnalysisSidebar({
   filters,
   comboSize,
   onComboSize,
+  matchupComboSize,
+  onMatchupComboSize,
+  matchupSort,
+  onMatchupSort,
+  matchupMinGames,
+  onMatchupMinGames,
+  useBank,
+  onUseBank,
+  bankStatus,
+  bankMatchedCount,
+  bankTotalCount,
   onNewScout,
 }: Props) {
   return (
@@ -193,6 +223,30 @@ export function AnalysisSidebar({
         </div>
       </Section>
 
+      <Section title="Superbanco de equipos">
+        <label className="tournament-option">
+          <input type="checkbox" checked={useBank} onChange={() => onUseBank(!useBank)} />
+          <span className="tournament-name">Completar con superbanco</span>
+        </label>
+        <p className="hint">
+          {bankStatus === "loading" ? (
+            <span className="bank-loading-hint">
+              <span className="spinner" /> Consultando APA Scouter, Replay Bank y Sample Teams…
+            </span>
+          ) : bankStatus === "error" ? (
+            "No se pudo consultar el superbanco. Mostrando solo datos confirmados."
+          ) : bankStatus === "ready" && bankMatchedCount === 0 ? (
+            "Sin coincidencias exactas (6/6) en el superbanco para este scout."
+          ) : bankStatus === "ready" && useBank ? (
+            `${bankMatchedCount} de ${bankTotalCount} partidas completadas. Lo inferido se marca como "banco" y entra en los %.`
+          ) : bankStatus === "ready" ? (
+            `Datos del banco ocultos (${bankMatchedCount} disponibles): solo se muestra y calcula lo 100% revelado.`
+          ) : (
+            "Cruza equipos 6/6 contra APA Scouter, Replay Bank y Sample Teams."
+          )}
+        </p>
+      </Section>
+
       {filters.alts.length > 1 && (
         <Section title="Alts vistas" hint="Destildá una si sospechás que no es del rival.">
           <CheckList items={filters.alts} hidden={filters.hiddenAlts} onToggle={filters.toggleAlt} />
@@ -240,6 +294,49 @@ export function AnalysisSidebar({
         >
           <TickSlider min={1} max={6} value={comboSize} onChange={onComboSize} label={String} />
         </Section>
+      )}
+
+      {view === "matchups" && (
+        <>
+          <Section
+            title="Tamaño del core"
+            hint={
+              matchupComboSize === 1
+                ? "Rendimiento contra cada Pokémon rival suelto."
+                : `Rendimiento contra cores de ${matchupComboSize} Pokémon rivales juntos.`
+            }
+          >
+            <TickSlider min={1} max={6} value={matchupComboSize} onChange={onMatchupComboSize} label={String} />
+          </Section>
+
+          <Section
+            title="Ordenar por"
+            hint={
+              matchupSort === "use"
+                ? "Más enfrentados primero."
+                : "Ponderado por cantidad de partidas para evitar extremos con poca muestra."
+            }
+          >
+            <div className="segmented">
+              {MATCHUP_SORTS.map(([id, label]) => (
+                <button key={id} className={matchupSort === id ? "active" : ""} onClick={() => onMatchupSort(id)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </Section>
+
+          <Section
+            title="Mínimo de partidas"
+            hint={
+              matchupMinGames === 1
+                ? "Mostrando incluso cruces de 1 sola partida."
+                : `Solo cruces con al menos ${matchupMinGames} partidas.`
+            }
+          >
+            <TickSlider min={1} max={5} value={matchupMinGames} onChange={onMatchupMinGames} label={String} />
+          </Section>
+        </>
       )}
 
       <button className="primary" onClick={onNewScout}>

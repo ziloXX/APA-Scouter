@@ -25,7 +25,10 @@ export function teamFromSide(
   format: string,
   extra: { won?: boolean; source?: ScoutedTeam["source"]; tournament?: string; playerName?: string } = {},
 ): ScoutedTeam {
+  const opp = otherSlot(slot);
   const playerName = extra.playerName ?? sides.players[slot] ?? "?";
+  const opponentTeam = sides.teams[opp];
+  const opponentLeads = sides.leads?.[opp];
   const won =
     "won" in extra ? extra.won : sides.winner === undefined ? undefined : toId(sides.winner) === toId(playerName);
   return {
@@ -33,11 +36,13 @@ export function teamFromSide(
     replayUrl: sides.replayUrl ?? defaultReplayUrl(sides.replayId),
     format,
     playerName,
-    opponentName: sides.players[otherSlot(slot)] ?? "?",
+    opponentName: sides.players[opp] ?? "?",
     uploadTime: sides.uploadTime,
     won,
     team: sides.teams[slot] ?? [],
     leads: sides.leads?.[slot],
+    ...(opponentTeam?.length ? { opponentTeam } : {}),
+    ...(opponentLeads?.length ? { opponentLeads } : {}),
     ...(extra.source ? { source: extra.source } : {}),
     ...(extra.tournament !== undefined ? { tournament: extra.tournament } : {}),
   };

@@ -79,6 +79,7 @@ export function validateDbBody(path: string, body: Record<string, any>) {
     "/livetour-save": ["format"],
     "/forget": ["smogonId"],
     "/shared": [],
+    "/complete-teams": ["format"],
   };
   if (!Object.hasOwn(fields, path)) throw new HttpError(404, "Endpoint desconocido");
   textFields(body, fields[path]);
@@ -170,6 +171,8 @@ export function validateDbBody(path: string, body: Record<string, any>) {
       replayUrl(row.replayUrl);
       if (row.leads !== undefined) leads(row.leads);
       pokemonTeam(row.team);
+      if (row.opponentTeam !== undefined) pokemonTeam(row.opponentTeam);
+      if (row.opponentLeads !== undefined) leads(row.opponentLeads);
       if (row.won !== undefined && typeof row.won !== "boolean") bad("won");
       if (row.uploadTime !== undefined && (typeof row.uploadTime !== "number" || !Number.isFinite(row.uploadTime)))
         bad("uploadTime");
@@ -190,6 +193,15 @@ export function validateDbBody(path: string, body: Record<string, any>) {
         body.results.some((row: any) => toId(row.format) !== tier)
       )
         bad("Identidad del scout");
+    }
+  }
+  if (path === "/complete-teams") {
+    if (!/^[a-z0-9]{2,64}$/.test(toId(body.format))) bad("format");
+    if (!Array.isArray(body.teams) || body.teams.length > 1000) bad("teams");
+    for (const row of body.teams) {
+      record(row);
+      textFields(row, ["key", "replayId", "playerName"]);
+      pokemonTeam(row.team);
     }
   }
 }
